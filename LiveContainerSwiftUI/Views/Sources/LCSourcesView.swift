@@ -46,6 +46,11 @@ struct LCSourcesView: View {
     /// apps flat; a source's URL shows only that source.
     /// Session-only — the segment opens on all sources.
     @State private var selectedSourceChip: URL?
+    /// Category filter (Ann 2026-12-21, scheme 1): a
+    /// second outlined chips row under the source chips.
+    /// Empty shows every category; remembered across
+    /// launches.
+    @AppStorage("LCSourceCategoryFilter") private var selectedCategory: String = ""
     /// The all-sources flat list's own sort (the sort
     /// button edits this while the all chip is active;
     /// a single source's list uses its per-source mode).
@@ -410,6 +415,7 @@ struct LCSourcesView: View {
                 sourcesSearchResultsRows
             } else {
                 sourcesChipsRow
+                categoryChipsRow
                 if let item = selectedChipItem {
                     sourceErrorCard(item: item)
                     if let source = item.source {
@@ -450,7 +456,7 @@ struct LCSourcesView: View {
                     ForEach(viewModel.enabledSources, id: \.id) { item in
                         sourceErrorCard(item: item)
                         if let source = item.source {
-                            ForEach(source.apps) { app in
+                            ForEach(source.apps.filter(matchesCategory)) { app in
                                 sourceAppBanner(app: app, source: source, inUpdatesTab: false)
                                     .padding(.horizontal)
                             }
@@ -549,6 +555,88 @@ struct LCSourcesView: View {
         .buttonStyle(.plain)
     }
 
+    /// Category names in display order with Chinese
+    /// labels; unknown values keep their raw name.
+    private static let categoryLabels: [(key: String, label: String)] = [
+        ("utilities", "工具"), ("entertainment", "娱乐"),
+        ("games", "游戏"), ("social", "社交"),
+        ("books", "图书"), ("developer", "开发"),
+        ("photo-video", "摄影"), ("lifestyle", "生活"),
+        ("other", "其他")
+    ]
+
+    private func categoryKey(_ app: AltStoreSourceApp) -> String {
+        let raw = (app.category ?? "").lowercased()
+        return Self.categoryLabels.contains { $0.key == raw } ? raw : "other"
+    }
+
+    private func matchesCategory(_ app: AltStoreSourceApp) -> Bool {
+        selectedCategory.isEmpty || categoryKey(app) == selectedCategory
+    }
+
+    /// Apps in scope for the category counts: the
+    /// selected source's, or every enabled source's.
+    private var categoryScopeApps: [AltStoreSourceApp] {
+        if let item = selectedChipItem {
+            return item.source?.apps ?? []
+        }
+        return viewModel.enabledSources.flatMap { $0.source?.apps ?? [] }
+    }
+
+    @ViewBuilder
+    private var categoryChipsRow: some View {
+        let scope = categoryScopeApps
+        let counts = Dictionary(grouping: scope, by: categoryKey).mapValues(\.count)
+        if counts.count > 1 {
+            ScrollView(.horizontal, showsIndicators: false) {
+                HStack(spacing: 8) {
+                    categoryChip(label: "全部", count: scope.count, isSelected: selectedCategory.isEmpty) {
+                        selectedCategory = ""
+                    }
+                    ForEach(Self.categoryLabels, id: \.key) { entry in
+                        if let count = counts[entry.key] {
+                            categoryChip(label: entry.label, count: count, isSelected: selectedCategory == entry.key) {
+                                selectedCategory = entry.key
+                            }
+                        }
+                    }
+                }
+                .padding(.vertical, 2)
+            }
+            .padding(.horizontal)
+            .onChange(of: selectedSourceChip) { _ in
+                // A category the new scope lacks would
+                // filter everything out invisibly.
+                // Recompute against the new scope; the
+                // captured counts may predate the switch.
+                let newCounts = Dictionary(grouping: categoryScopeApps, by: categoryKey)
+                if !selectedCategory.isEmpty, newCounts[selectedCategory] == nil {
+                    selectedCategory = ""
+                }
+            }
+        }
+    }
+
+    private func categoryChip(label: String, count: Int, isSelected: Bool, action: @escaping () -> Void) -> some View {
+        Button(action: action) {
+            HStack(spacing: 5) {
+                Text(label)
+                    .font(.system(size: 13, weight: .semibold))
+                    .lineLimit(1)
+                Text("(\(count))")
+                    .font(.system(size: 13))
+                    .opacity(0.7)
+                    .lineLimit(1)
+            }
+            .padding(.horizontal, 12)
+            .padding(.vertical, 7)
+            .background(Capsule().fill(isSelected ? Color.green : Color.clear))
+            .overlay(Capsule().stroke(isSelected ? Color.green : Color(uiColor: UIColor.separator), lineWidth: 1))
+            .foregroundColor(isSelected ? .white : .primary)
+        }
+        .buttonStyle(.plain)
+    }
+
     /// The source behind the active chip, if any.
     private var selectedChipItem: AltStoreSourcesViewModel.SourceItem? {
         guard let selectedSourceChip else { return nil }
@@ -612,7 +700,7 @@ struct LCSourcesView: View {
         var pairs: [(source: AltStoreSource, app: AltStoreSourceApp)] = []
         for item in viewModel.enabledSources {
             guard let source = item.source else { continue }
-            for app in source.apps {
+            for app in source.apps where matchesCategory(app) {
                 pairs.append((source: source, app: app))
             }
         }
@@ -1012,7 +1100,7 @@ struct LCSourcesView: View {
     /// currently asks for. The sort is stable, so apps
     /// sharing a date keep source order.
     private func displayedApps(_ apps: [AltStoreSourceApp], for item: AltStoreSourcesViewModel.SourceItem) -> [AltStoreSourceApp] {
-        let result = apps
+        let result = apps.filter(matchesCategory)
         switch sortMode(for: item) {
         case .sourceOrder:
             return result
@@ -1054,7 +1142,7 @@ struct LCSourcesView: View {
             return apps
         }
         let lower = query.lowercased()
-        return apps.filter { appMatches($0, lowercasedQuery: lower) }
+        return apps.filter { matchesCategory($0) && appMatches($0, lowercasedQuery: lower) }
     }
 
     /// Flat cross-source results for the sources segment's

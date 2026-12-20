@@ -58,11 +58,10 @@ struct ManageSourcesSheet: View {
                                                 .background(Capsule().fill(Color.purple.opacity(0.15)))
                                         }
                                     }
-                                    Text(item.url.absoluteString)
-                                        .font(.caption)
-                                        .foregroundStyle(.secondary)
-                                        .lineLimit(1)
-                                        .textSelection(.enabled)
+                                    // Source addresses are not shown
+                                    // (Ann 2026-12-21): built-in and
+                                    // user-added alike, so a source
+                                    // cannot be lifted from here.
                                     if let source = item.source {
                                         Text("lc.sources.manage.appCount %lld".localizeWithFormat(source.apps.count))
                                             .font(.caption)

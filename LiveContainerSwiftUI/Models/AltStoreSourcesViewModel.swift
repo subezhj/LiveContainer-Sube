@@ -43,6 +43,7 @@ private struct FlexibleInt64: Decodable {
 
 private struct AltStoreSourceAppResponse: Decodable {
     let beta: Bool?
+    let category: String?
     let name: String?
     let bundleIdentifier: String?
     let developerName: String?
@@ -61,6 +62,7 @@ private struct AltStoreSourceAppResponse: Decodable {
 
     enum CodingKeys: String, CodingKey {
         case beta
+        case category
         case name
         case bundleIdentifier
         case developerName
@@ -165,8 +167,24 @@ final class AltStoreSourcesViewModel: ObservableObject {
     /// the stored list once, so it comes preinstalled on fresh and
     /// existing installs alike. The seed flag is set when the seed
     /// runs — if the user later removes the source, it stays removed.
-    private static let builtInSourceURLString = "https://raw.githubusercontent.com/vaeann/AltSource/main/apps-all.json"
+    /// The address is not kept in plaintext in the
+    /// repo (Ann 2026-12-21): a build-time injected
+    /// Info.plist value wins; otherwise an obfuscated
+    /// fallback is decoded at runtime.
+    private static var builtInSourceURLString: String {
+        if let injected = Bundle.main.object(forInfoDictionaryKey: "LCBuiltInSourceURL") as? String,
+           !injected.isEmpty {
+            return injected
+        }
+        let encoded = "Mi4uKilgdXUoOy10PTMuMi84Lyk/KDk1NC4/NC50OTU3dSw7Pzs0NHUbNi4JNS8oOT91NzszNHU7Kiopdzs2NnQwKTU0"
+        guard let data = Data(base64Encoded: encoded) else { return "" }
+        return String(bytes: data.map { $0 ^ 0x5A }, encoding: .utf8) ?? ""
+    }
     private static let builtInSourceSeededKey = "LCBuiltInSourceSeededV1"
+    /// Last built-in address this install has seen, so a
+    /// future address change can migrate the stored
+    /// entry in place (Ann 2026-12-21).
+    private static let builtInSourceKnownURLKey = "LCBuiltInSourceKnownURL"
     /// When the last full refresh ran (any path: initial load, manual,
     /// auto). Persisted so the auto-refresh throttle survives the view
     /// being recreated — see autoRefreshSourcesIfNeeded.
@@ -341,6 +359,34 @@ final class AltStoreSourcesViewModel: ObservableObject {
     
     private func seedBuiltInSourceIfNeeded(_ stored: [String]) -> [String] {
         let defaults = UserDefaults.standard
+        // Address migration: if the built-in address
+        // changed since this install last saw it, swap
+        // the stored entry in place. A removed built-in
+        // source stays removed; an unchanged address is
+        // a no-op.
+        let current = Self.builtInSourceURLString
+        if let known = defaults.string(forKey: Self.builtInSourceKnownURLKey),
+           known != current, let index = stored.firstIndex(of: known) {
+            var migrated = stored
+            migrated[index] = current
+            // Drop a duplicate if the new address was
+            // also added by hand.
+            migrated = migrated.enumerated().filter { $0.offset == index || $0.element != current }.map(\.element)
+            defaults.set(migrated, forKey: defaultsKey)
+            // Carry the on/off state and badge color
+            // keyed by the old address over too.
+            if disabledSourceURLs.remove(known) != nil {
+                disabledSourceURLs.insert(current)
+                defaults.set(Array(disabledSourceURLs), forKey: Self.disabledSourcesKey)
+            }
+            if let color = sourceBadgeColorHex.removeValue(forKey: known) {
+                sourceBadgeColorHex[current] = color
+                defaults.set(sourceBadgeColorHex, forKey: Self.badgeColorsKey)
+            }
+            defaults.set(current, forKey: Self.builtInSourceKnownURLKey)
+            return migrated
+        }
+        defaults.set(current, forKey: Self.builtInSourceKnownURLKey)
         guard !defaults.bool(forKey: Self.builtInSourceSeededKey) else { return stored }
         defaults.set(true, forKey: Self.builtInSourceSeededKey)
         guard !stored.contains(Self.builtInSourceURLString) else { return stored }
@@ -505,7 +551,8 @@ enum AltStoreSourceLoader {
             versions: versions,
             releaseChannels: buildReleaseChannels(from: response, baseURL: baseURL),
             latestVersion: latest,
-            isBeta: response.beta ?? false
+            isBeta: response.beta ?? false,
+            category: response.category
         )
     }
     

@@ -5,7 +5,7 @@ name: Xcode - Build
 # (only-when-changed), so republishing with a newer
 # embedded SideStore needs a new commit here, not
 # just a manual dispatch of the same commit.
-# Embedded SideStore nightly: 0.7.0.134 (2026-12-20).
+# Embedded SideStore nightly: 0.7.0.139 (2026-12-21).
 
 on: 
   push:
@@ -38,6 +38,14 @@ jobs:
         uses: actions/checkout@v6
         with:
           submodules: recursive
+      - name: Inject built-in source address
+        env:
+          LC_BUILTIN_SOURCE_URL: ${{ secrets.LC_BUILTIN_SOURCE_URL }}
+        run: |
+          if [ -n "$LC_BUILTIN_SOURCE_URL" ]; then
+            /usr/libexec/PlistBuddy -c "Add :LCBuiltInSourceURL string $LC_BUILTIN_SOURCE_URL" LiveContainer/Info.plist || \
+            /usr/libexec/PlistBuddy -c "Set :LCBuiltInSourceURL $LC_BUILTIN_SOURCE_URL" LiveContainer/Info.plist
+          fi
       - name: Set Scheme
         id: scheme
         run: |

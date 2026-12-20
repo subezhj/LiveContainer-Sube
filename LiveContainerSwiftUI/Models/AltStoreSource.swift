@@ -46,6 +46,7 @@ struct AltStoreSourceApp: Identifiable, Hashable {
     var releaseChannels: [AltStoreSourceReleaseChannel] = []
     let latestVersion: AltStoreSourceAppVersion?
     let isBeta: Bool
+    var category: String? = nil
 }
 
 struct AltStoreSource: Identifiable, Hashable {
