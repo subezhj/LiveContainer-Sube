@@ -109,7 +109,7 @@ void LCPatchAddRPath(const char *path, struct mach_header_64 *header) {
     insertRPathCommand("@loader_path", header);
 }
 
-int LCPatchExecSlice(const char *path, struct mach_header_64 *header, bool doInject) {
+int LCPatchExecSlice(const char *path, struct mach_header_64 *header, uint64_t sliceSize, bool doInject) {
     uint8_t *imageHeaderPtr = (uint8_t*)header + sizeof(struct mach_header_64);
     int ans = 0;
     // Literally convert an executable to a dylib
