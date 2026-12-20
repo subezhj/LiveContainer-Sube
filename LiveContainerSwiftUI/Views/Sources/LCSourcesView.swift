@@ -165,7 +165,7 @@ struct LCSourcesView: View {
                 // of the scroll flow and cannot drift.
                 ToolbarItem(placement: .topBarTrailing) {
                     if selectedSegment == 0, !viewModel.enabledSources.isEmpty {
-                        sortMenuButton
+                        categoryFilterMenuButton
                     }
                 }
                 ToolbarItem(placement: .topBarTrailing) {
@@ -414,8 +414,6 @@ struct LCSourcesView: View {
             } else if isFiltering(sourcesSearchContext) {
                 sourcesSearchResultsRows
             } else {
-                sourcesChipsRow
-                categoryChipsRow
                 if let item = selectedChipItem {
                     sourceErrorCard(item: item)
                     if let source = item.source {
@@ -471,98 +469,18 @@ struct LCSourcesView: View {
         }
     }
 
-    /// The toolbar's sort menu: edits the selected
-    /// chip's source, or the flat list's mode while the
-    /// all chip is active — the same wiring the button
-    /// used in the chips row before it moved up (Ann
-    /// 2026-11-27). A selected source that has not
-    /// loaded (or failed) offers no sort, as before.
-    @ViewBuilder
-    private var sortMenuButton: some View {
-        if let item = selectedChipItem {
-            if item.source != nil {
-                LCSourceSortMenuButton(
-                    sortMode: sortMode(for: item),
-                    onSortModeChange: { setSortMode($0, for: item) }
-                )
-            }
-        } else {
-            LCSourceSortMenuButton(
-                sortMode: allSourcesSortMode,
-                onSortModeChange: { allSourcesSortRaw = $0.rawValue }
-            )
-        }
-    }
-
-    /// The filter chips (Ann 2026-11-26, second round):
-    /// all sources + one chip per source, scrolling
-    /// sideways, the whole row theirs since the sort
-    /// button moved into the toolbar as its own item
-    /// beside the add button (Ann 2026-11-27). (A
-    /// per-source refresh / remove menu
-    /// briefly lived here too; Ann removed it the same
-    /// evening — removal lives in Manage Sources, and
-    /// the toolbar refresh turns single-source while a
-    /// chip is selected.) Global refresh and add-source
-    /// stay in the toolbar, as before.
-    @ViewBuilder
-    private var sourcesChipsRow: some View {
-        ScrollView(.horizontal, showsIndicators: false) {
-            HStack(spacing: 8) {
-                sourceChip(title: "lc.sources.chip.allSources".loc, count: totalSourceAppsCount, iconURL: nil, systemImage: "square.grid.2x2", isSelected: selectedSourceChip == nil) {
-                    selectedSourceChip = nil
-                }
-                ForEach(viewModel.enabledSources, id: \.id) { item in
-                    sourceChip(title: item.source?.name ?? item.displayName, count: item.source?.apps.count ?? 0, iconURL: item.primaryIconURL, systemImage: nil, isSelected: selectedSourceChip == item.id) {
-                        selectedSourceChip = item.id
-                    }
-                }
-            }
-            .padding(.vertical, 2)
-        }
-        .padding(.horizontal)
-    }
-
-    private func sourceChip(title: String, count: Int, iconURL: URL?, systemImage: String?, isSelected: Bool, action: @escaping () -> Void) -> some View {
-        Button(action: action) {
-            HStack(spacing: 6) {
-                if let iconURL {
-                    SourceIconView(url: iconURL)
-                        .frame(width: 18, height: 18)
-                        .clipShape(RoundedRectangle(cornerRadius: 5))
-                } else if let systemImage {
-                    Image(systemName: systemImage)
-                        .font(.system(size: 11, weight: .semibold))
-                }
-                Text(title)
-                    .font(.system(size: 13, weight: .semibold))
-                    .lineLimit(1)
-                // The count moved here from the segment
-                // button (Ann 2026-11-26): each chip
-                // carries its own number — the all-sources
-                // chip the grand total, a source's chip
-                // that source's app count.
-                Text("(\(count))")
-                    .font(.system(size: 13))
-                    .opacity(0.7)
-                    .lineLimit(1)
-            }
-            .padding(.horizontal, 12)
-            .padding(.vertical, 7)
-            .background(Capsule().fill(isSelected ? Color.accentColor : Color(uiColor: UIColor.secondarySystemBackground)))
-            .foregroundColor(isSelected ? .white : .primary)
-        }
-        .buttonStyle(.plain)
-    }
-
     /// Category names in display order with Chinese
     /// labels; unknown values keep their raw name.
-    private static let categoryLabels: [(key: String, label: String)] = [
-        ("utilities", "工具"), ("entertainment", "娱乐"),
-        ("games", "游戏"), ("social", "社交"),
-        ("books", "图书"), ("developer", "开发"),
-        ("photo-video", "摄影"), ("lifestyle", "生活"),
-        ("other", "其他")
+    private static let categoryLabels: [(key: String, label: String, icon: String)] = [
+        ("utilities", "工具应用", "wrench.and.screwdriver"),
+        ("entertainment", "娱乐应用", "play.rectangle"),
+        ("games", "游戏应用", "gamecontroller"),
+        ("social", "社交应用", "person.2"),
+        ("books", "图书阅读", "book"),
+        ("developer", "开发工具", "hammer"),
+        ("photo-video", "摄影摄像", "camera"),
+        ("lifestyle", "生活服务", "heart"),
+        ("other", "其他应用", "ellipsis.circle")
     ]
 
     private func categoryKey(_ app: AltStoreSourceApp) -> String {
@@ -583,58 +501,95 @@ struct LCSourcesView: View {
         return viewModel.enabledSources.flatMap { $0.source?.apps ?? [] }
     }
 
-    @ViewBuilder
-    private var categoryChipsRow: some View {
+    /// Source / category / sort menu in the toolbar
+    /// (Ann 2026-12-21): the category chips row and
+    /// then the source chips row each ate a full row
+    /// of list height, so both moved into this one
+    /// top-right filter menu; sort joined it because
+    /// its button carried the same funnel glyph side
+    /// by side. Rows follow the App page menu format
+    /// (Ann 2026-12-21): Picker rows, checkmark then
+    /// icon then text. Categories fold into a
+    /// submenu; names are four characters. The
+    /// filled icon marks an active filter.
+    private var categoryFilterMenuButton: some View {
         let scope = categoryScopeApps
         let counts = Dictionary(grouping: scope, by: categoryKey).mapValues(\.count)
-        if counts.count > 1 {
-            ScrollView(.horizontal, showsIndicators: false) {
-                HStack(spacing: 8) {
-                    categoryChip(label: "全部", count: scope.count, isSelected: selectedCategory.isEmpty) {
-                        selectedCategory = ""
-                    }
+        return Menu {
+            Picker("软件源", selection: $selectedSourceChip) {
+                Label("\("lc.sources.chip.allSources".loc) (\(totalSourceAppsCount))",
+                      systemImage: "square.grid.2x2")
+                    .tag(URL?.none)
+                ForEach(viewModel.enabledSources, id: \.id) { item in
+                    Label("\(item.source?.name ?? item.displayName) (\(item.source?.apps.count ?? 0))",
+                          systemImage: "link")
+                        .tag(URL?.some(item.id))
+                }
+            }
+            Menu {
+                Picker("分类", selection: $selectedCategory) {
+                    Label("全部应用 (\(scope.count))", systemImage: "square.grid.2x2")
+                        .tag("")
                     ForEach(Self.categoryLabels, id: \.key) { entry in
                         if let count = counts[entry.key] {
-                            categoryChip(label: entry.label, count: count, isSelected: selectedCategory == entry.key) {
-                                selectedCategory = entry.key
-                            }
+                            Label("\(entry.label) (\(count))", systemImage: entry.icon)
+                                .tag(entry.key)
                         }
                     }
                 }
-                .padding(.vertical, 2)
+            } label: {
+                Label(selectedCategory.isEmpty
+                        ? "分类"
+                        : "分类 · \(Self.categoryLabels.first { $0.key == selectedCategory }?.label ?? "")",
+                      systemImage: "square.grid.2x2")
             }
-            .padding(.horizontal)
-            .onChange(of: selectedSourceChip) { _ in
-                // A category the new scope lacks would
-                // filter everything out invisibly.
-                // Recompute against the new scope; the
-                // captured counts may predate the switch.
-                let newCounts = Dictionary(grouping: categoryScopeApps, by: categoryKey)
-                if !selectedCategory.isEmpty, newCounts[selectedCategory] == nil {
-                    selectedCategory = ""
+            if selectedChipItem?.source != nil || selectedChipItem == nil {
+                Picker("排序", selection: sortBinding) {
+                    ForEach(LCSourceAppSort.allCases, id: \.self) { mode in
+                        Label(mode.title, systemImage: mode.systemImage)
+                            .tag(mode)
+                    }
                 }
+            }
+        } label: {
+            Label("筛选",
+                  systemImage: selectedCategory.isEmpty && selectedSourceChip == nil
+                    ? "line.3.horizontal.decrease.circle"
+                    : "line.3.horizontal.decrease.circle.fill")
+        }
+        .onChange(of: viewModel.enabledSources.map(\.id)) { ids in
+            // A selected source that was disabled or
+            // removed falls back to all sources instead
+            // of leaving the filter lit with no row
+            // checked.
+            if let selected = selectedSourceChip, !ids.contains(selected) {
+                selectedSourceChip = nil
+            }
+        }
+        .onChange(of: selectedSourceChip) { _ in
+            // A category the new scope lacks would
+            // filter everything out invisibly.
+            let newCounts = Dictionary(grouping: categoryScopeApps, by: categoryKey)
+            if !selectedCategory.isEmpty, newCounts[selectedCategory] == nil {
+                selectedCategory = ""
             }
         }
     }
 
-    private func categoryChip(label: String, count: Int, isSelected: Bool, action: @escaping () -> Void) -> some View {
-        Button(action: action) {
-            HStack(spacing: 5) {
-                Text(label)
-                    .font(.system(size: 13, weight: .semibold))
-                    .lineLimit(1)
-                Text("(\(count))")
-                    .font(.system(size: 13))
-                    .opacity(0.7)
-                    .lineLimit(1)
+    /// Sort selection for the filter menu: the
+    /// selected source's mode, or the flat list's
+    /// while all sources show.
+    private var sortBinding: Binding<LCSourceAppSort> {
+        Binding(
+            get: { selectedChipItem.map { sortMode(for: $0) } ?? allSourcesSortMode },
+            set: { mode in
+                if let item = selectedChipItem {
+                    setSortMode(mode, for: item)
+                } else {
+                    allSourcesSortRaw = mode.rawValue
+                }
             }
-            .padding(.horizontal, 12)
-            .padding(.vertical, 7)
-            .background(Capsule().fill(isSelected ? Color.green : Color.clear))
-            .overlay(Capsule().stroke(isSelected ? Color.green : Color(uiColor: UIColor.separator), lineWidth: 1))
-            .foregroundColor(isSelected ? .white : .primary)
-        }
-        .buttonStyle(.plain)
+        )
     }
 
     /// The source behind the active chip, if any.
