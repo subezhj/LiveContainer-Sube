@@ -469,23 +469,27 @@ struct LCSourcesView: View {
         }
     }
 
-    /// Category names in display order with Chinese
-    /// labels; unknown values keep their raw name.
+    /// Display categories (Ann 2026-12-21): the
+    /// source keeps its nine fine categories; the
+    /// menu merges near neighbours into five so the
+    /// unfolded list stays short. Unknown values
+    /// land in tools with the other catch-alls.
     private static let categoryLabels: [(key: String, label: String, icon: String)] = [
         ("utilities", "工具应用", "wrench.and.screwdriver"),
-        ("entertainment", "娱乐应用", "play.rectangle"),
+        ("entertainment", "影音娱乐", "play.rectangle"),
         ("games", "游戏应用", "gamecontroller"),
         ("social", "社交应用", "person.2"),
-        ("books", "图书阅读", "book"),
-        ("developer", "开发工具", "hammer"),
-        ("photo-video", "摄影摄像", "camera"),
-        ("lifestyle", "生活服务", "heart"),
-        ("other", "其他应用", "ellipsis.circle")
+        ("books", "图书阅读", "book")
     ]
 
     private func categoryKey(_ app: AltStoreSourceApp) -> String {
-        let raw = (app.category ?? "").lowercased()
-        return Self.categoryLabels.contains { $0.key == raw } ? raw : "other"
+        switch (app.category ?? "").lowercased() {
+        case "entertainment", "photo-video": return "entertainment"
+        case "games": return "games"
+        case "social": return "social"
+        case "books", "lifestyle": return "books"
+        default: return "utilities"
+        }
     }
 
     private func matchesCategory(_ app: AltStoreSourceApp) -> Bool {
@@ -509,8 +513,9 @@ struct LCSourcesView: View {
     /// its button carried the same funnel glyph side
     /// by side. Rows follow the App page menu format
     /// (Ann 2026-12-21): Picker rows, checkmark then
-    /// icon then text. Categories fold into a
-    /// submenu; names are four characters. The
+    /// icon then text. Categories unfold in place
+    /// (Ann 2026-12-21: folding cost an extra tap);
+    /// names are four characters. The
     /// filled icon marks an active filter.
     private var categoryFilterMenuButton: some View {
         let scope = categoryScopeApps
@@ -526,22 +531,15 @@ struct LCSourcesView: View {
                         .tag(URL?.some(item.id))
                 }
             }
-            Menu {
-                Picker("分类", selection: $selectedCategory) {
-                    Label("全部应用 (\(scope.count))", systemImage: "square.grid.2x2")
-                        .tag("")
-                    ForEach(Self.categoryLabels, id: \.key) { entry in
-                        if let count = counts[entry.key] {
-                            Label("\(entry.label) (\(count))", systemImage: entry.icon)
-                                .tag(entry.key)
-                        }
+            Picker("分类", selection: $selectedCategory) {
+                Label("全部应用 (\(scope.count))", systemImage: "square.grid.2x2")
+                    .tag("")
+                ForEach(Self.categoryLabels, id: \.key) { entry in
+                    if let count = counts[entry.key] {
+                        Label("\(entry.label) (\(count))", systemImage: entry.icon)
+                            .tag(entry.key)
                     }
                 }
-            } label: {
-                Label(selectedCategory.isEmpty
-                        ? "分类"
-                        : "分类 · \(Self.categoryLabels.first { $0.key == selectedCategory }?.label ?? "")",
-                      systemImage: "square.grid.2x2")
             }
             if selectedChipItem?.source != nil || selectedChipItem == nil {
                 Picker("排序", selection: sortBinding) {
@@ -564,6 +562,16 @@ struct LCSourcesView: View {
             // checked.
             if let selected = selectedSourceChip, !ids.contains(selected) {
                 selectedSourceChip = nil
+            }
+        }
+        .onAppear {
+            // Stored selections from before the merge
+            // (developer, photo-video, ...) map onto
+            // their merged category.
+            if !selectedCategory.isEmpty,
+               !Self.categoryLabels.contains(where: { $0.key == selectedCategory }) {
+                selectedCategory = ["photo-video": "entertainment",
+                                    "lifestyle": "books"][selectedCategory] ?? "utilities"
             }
         }
         .onChange(of: selectedSourceChip) { _ in
