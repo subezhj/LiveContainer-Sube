@@ -522,9 +522,14 @@ struct LCSourcesView: View {
         let counts = Dictionary(grouping: scope, by: categoryKey).mapValues(\.count)
         return Menu {
             Picker("软件源", selection: $selectedSourceChip) {
-                Label("\("lc.sources.chip.allSources".loc) (\(totalSourceAppsCount))",
-                      systemImage: "square.grid.2x2")
-                    .tag(URL?.none)
+                // One enabled source: "全部源" and that
+                // source are the same list, so the row
+                // only repeats itself (Ann 2026-12-21).
+                if viewModel.enabledSources.count > 1 {
+                    Label("\("lc.sources.chip.allSources".loc) (\(totalSourceAppsCount))",
+                          systemImage: "square.grid.2x2")
+                        .tag(URL?.none)
+                }
                 ForEach(viewModel.enabledSources, id: \.id) { item in
                     Label("\(item.source?.name ?? item.displayName) (\(item.source?.apps.count ?? 0))",
                           systemImage: "link")
@@ -551,7 +556,8 @@ struct LCSourcesView: View {
             }
         } label: {
             Label("筛选",
-                  systemImage: selectedCategory.isEmpty && selectedSourceChip == nil
+                  systemImage: selectedCategory.isEmpty
+                    && (selectedSourceChip == nil || viewModel.enabledSources.count <= 1)
                     ? "line.3.horizontal.decrease.circle"
                     : "line.3.horizontal.decrease.circle.fill")
         }
@@ -559,12 +565,18 @@ struct LCSourcesView: View {
             // A selected source that was disabled or
             // removed falls back to all sources instead
             // of leaving the filter lit with no row
-            // checked.
-            if let selected = selectedSourceChip, !ids.contains(selected) {
+            // checked. A lone source selects itself so
+            // its row carries the checkmark.
+            if ids.count == 1 {
+                selectedSourceChip = ids[0]
+            } else if let selected = selectedSourceChip, !ids.contains(selected) {
                 selectedSourceChip = nil
             }
         }
         .onAppear {
+            if viewModel.enabledSources.count == 1 {
+                selectedSourceChip = viewModel.enabledSources[0].id
+            }
             // Stored selections from before the merge
             // (developer, photo-video, ...) map onto
             // their merged category.
