@@ -9,9 +9,8 @@ permissions:
 
 jobs:
   build:
-    runs-on: xcode-27
-    env:
-      DEVELOPER_DIR: /Applications/Xcode_27.2.app/Contents/Developer
+    # A compatibility build can use the older runner pool when Xcode 27 is queued.
+    runs-on: ${{ contains(github.event.head_commit.message, '[xcode26]') && 'macos-15' || 'xcode-27' }}
     timeout-minutes: 45
     steps:
       - uses: actions/checkout@v4
@@ -19,6 +18,8 @@ jobs:
           submodules: recursive
           persist-credentials: false
       - name: Archive and package standalone app
+        env:
+          DEVELOPER_DIR: ${{ contains(github.event.head_commit.message, '[xcode26]') && '/Applications/Xcode_26.3.app/Contents/Developer' || '/Applications/Xcode_27.2.app/Contents/Developer' }}
         run: bash .github/build_personal.sh
       - uses: actions/upload-artifact@v4
         with:
