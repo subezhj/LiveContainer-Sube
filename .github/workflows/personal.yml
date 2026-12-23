@@ -1,0 +1,25 @@
+name: Sube LC standalone
+on:
+  push:
+    branches: [personal/sube-lc]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  build:
+    runs-on: macos-latest
+    timeout-minutes: 45
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          submodules: recursive
+          persist-credentials: false
+      - name: Archive and package standalone app
+        run: bash .github/build_personal.sh
+      - uses: actions/upload-artifact@v4
+        with:
+          name: Sube-LC
+          path: Sube-LC.ipa
+          if-no-files-found: error

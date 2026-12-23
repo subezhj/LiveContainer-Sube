@@ -202,17 +202,12 @@ class AppInfoProvider {
         // MARK: - Margins & Padding
         static let adaptiveWidthVerticalMargin: CGFloat = 20.0
         static let dockVerticalMargin: CGFloat = 30.0
-        static let dockContentSpacing: CGFloat = 8.0
+
         static let dockVerticalPadding: CGFloat = 30.0
         // Extra padding is derived from dockVerticalPadding to match the SwiftUI layout exactly
         
         // MARK: - Ratios & Factors
-        // 0.68 (Ann 2026-11-23, recalculated): at the old 0.75 the
-        // icons filled the pill — 11.25 pt of side glass at width 90
-        // read as oversized and cramped. 0.68 leaves a side margin of
-        // ~24% of the icon size, ~1.8x the 8 pt inter-icon spacing:
-        // icons 61.2, margins 14.4 at the default width.
-        static let iconToWidthRatio: CGFloat = 0.68
+
         static let maxHeightRatioOfAvailableArea: CGFloat = 0.85
         
         // MARK: - Animation & Interaction
@@ -257,6 +252,37 @@ class AppInfoProvider {
     }
     
     // Original dock width from user settings (without auto-adjustment)
+    // At the minimum dock width, compress gaps and tiles together on short screens.
+    private var compactScale: CGFloat {
+        guard !apps.isEmpty else { return 1 }
+        let width = Constants.minAdaptiveDockWidth
+        let icon = width * iconToWidthRatio
+        let end = max(0, (width - (width * width - icon * icon).squareRoot()) / 2 - 4) + 9
+        let budget = (safeAreaHeight - 2 * Constants.adaptiveWidthVerticalMargin) * Constants.maxHeightRatioOfAvailableArea
+        let content = CGFloat(apps.count + 1) * icon + CGFloat(apps.count) * preferredSpacing
+        return min(1, max(0, budget - Constants.dockVerticalPadding - 2 * end) / content)
+    }
+
+    var dockContentSpacing: CGFloat {
+        let scale = compactScale
+        guard scale < 1 else { return preferredSpacing }
+        let width = Constants.minAdaptiveDockWidth
+        let remaining = (safeAreaHeight - 2 * Constants.adaptiveWidthVerticalMargin) * Constants.maxHeightRatioOfAvailableArea
+            - Constants.dockVerticalPadding - 2 * dockEndExtra(for: width)
+            - CGFloat(apps.count + 1) * calculateIconSize(for: width)
+        return min(preferredSpacing * scale, max(0, remaining / CGFloat(apps.count)))
+    }
+
+    private var preferredSpacing: CGFloat {
+        let value = LCUtils.appGroupUserDefault.double(forKey: "LCDockIconSpacing")
+        return value > 0 ? min(20, max(2, CGFloat(value))) : 8
+    }
+
+    private var iconToWidthRatio: CGFloat {
+        let percent = LCUtils.appGroupUserDefault.double(forKey: "LCDockIconPercent")
+        return percent > 0 ? min(0.80, max(0.52, CGFloat(percent) / 100)) : 0.68
+    }
+
     private var originalDockWidth: CGFloat {
         let storedValue = LCUtils.appGroupUserDefault.double(forKey: "LCDockWidth")
         return storedValue > 0 ? CGFloat(storedValue) : Constants.defaultDockWidth
@@ -271,28 +297,29 @@ class AppInfoProvider {
         
         let maxSafeHeight = availableHeight * Constants.maxHeightRatioOfAvailableArea
         
+        if compactScale < 1 { return Constants.minAdaptiveDockWidth }
         let userWidth = originalDockWidth
         let iconSize = calculateIconSize(for: userWidth)
         let requiredHeight = expandedDockHeight(for: userWidth, iconSize: iconSize)
         
-        if requiredHeight > maxSafeHeight && !apps.isEmpty {
-            let baseHeight = expandedDockBaseHeight(for: userWidth, iconSize: iconSize)
-            let availableForIcons = maxSafeHeight - baseHeight
-            let maxAllowedIconSize = availableForIcons / CGFloat(apps.count)
-            
-            let targetIconSize = max(Constants.minAdaptiveIconSize, maxAllowedIconSize)
-            
-            let targetWidth = targetIconSize / Constants.iconToWidthRatio
-            
-            return max(Constants.minAdaptiveDockWidth, targetWidth)
+        guard requiredHeight > maxSafeHeight else { return userWidth }
+        // Include the home tile, all gaps and curved end padding in the fit.
+        var low = Constants.minAdaptiveDockWidth
+        var high = userWidth
+        for _ in 0..<8 {
+            let mid = (low + high) / 2
+            if expandedDockHeight(for: mid, iconSize: calculateIconSize(for: mid)) <= maxSafeHeight {
+                low = mid
+            } else {
+                high = mid
+            }
         }
-        
-        return userWidth
+        return low
     }
     
     // Calculate icon size based on dock width
     private func calculateIconSize(for width: CGFloat) -> CGFloat {
-        let iconSize = width * Constants.iconToWidthRatio
+        let iconSize = width * iconToWidthRatio * compactScale
         return max(Constants.minAdaptiveIconSize, min(Constants.maxIconSize, iconSize))
     }
 
@@ -327,7 +354,7 @@ class AppInfoProvider {
         // formula — 0.7 ratio, 44–80 clamp — leaving up to ~10pt
         // of phantom height at narrow dock widths.)
         let spacingCount = max(self.apps.count, 0)
-        let totalSpacingHeight = CGFloat(spacingCount) * Constants.dockContentSpacing
+        let totalSpacingHeight = CGFloat(spacingCount) * dockContentSpacing
         return Constants.dockVerticalPadding + iconSize + totalSpacingHeight + 2 * dockEndExtra(for: width)
     }
 
@@ -1377,7 +1404,7 @@ class AppInfoProvider {
 
         let strip = LCDockQuickSwitchView(frame: parent.bounds)
         strip.autoresizingMask = [.flexibleWidth, .flexibleHeight]
-        strip.iconSize = adaptiveIconSize
+        strip.iconSize = dockWidth * 0.68
         strip.isOnRightSide = handle.isOnRightSide
         strip.items = stops.map { LCDockQuickSwitchView.Item(name: $0.name, icon: nil) }
         // The ribbon rides 30pt above the handle,
@@ -2948,7 +2975,7 @@ public struct MultitaskDockSwiftView: View {
     private var stackFullHeight: CGFloat {
         let slots = CGFloat(dockManager.apps.count + 1)
         let icons = slots * dockManager.adaptiveIconSize
-        let gaps = CGFloat(dockManager.apps.count) * 8
+        let gaps = CGFloat(dockManager.apps.count) * dockManager.dockContentSpacing
         return icons + gaps
     }
 
@@ -2969,7 +2996,7 @@ public struct MultitaskDockSwiftView: View {
     @ViewBuilder
     private func dockStack() -> some View {
         ZStack {
-            VStack(spacing: 8) {
+            VStack(spacing: dockManager.dockContentSpacing) {
                 ForEach(Array(dockManager.apps.enumerated()), id: \.element.id) { pair in
                     AppIconView(app: pair.element)
                         .opacity(popShown || iconPopMode == 2 ? 1 : 0)

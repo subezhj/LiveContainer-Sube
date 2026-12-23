@@ -9,13 +9,35 @@
 @implementation ResizeHandleView
 - (instancetype)initWithFrame:(CGRect)frame {
     self = [super initWithFrame:frame];
-    self.layer.masksToBounds = YES;
+    if (!self) return nil;
+    self.backgroundColor = UIColor.clearColor;
+    self.opaque = NO;
+    self.contentMode = UIViewContentModeRedraw;
     self.autoresizingMask = UIViewAutoresizingFlexibleLeftMargin | UIViewAutoresizingFlexibleTopMargin;
-    UIView *backgroundView = [[UIView alloc] initWithFrame:CGRectMake(0, 0, frame.size.width*sqrt(2), frame.size.height*sqrt(2))];
-    backgroundView.backgroundColor = [UIColor colorWithWhite:1 alpha:0.2];
-    backgroundView.center = CGPointMake(frame.size.width, frame.size.height);
-    backgroundView.transform = CGAffineTransformMakeRotation(M_PI_4);
-    [self addSubview:backgroundView];
     return self;
+}
+// Draw a small inset arc, leaving the entire view available for gestures.
+- (void)drawRect:(CGRect)rect {
+    CGFloat x = CGRectGetMaxX(self.bounds) - 6;
+    CGFloat y = CGRectGetMaxY(self.bounds) - 6;
+    UIBezierPath *arc = [UIBezierPath bezierPath];
+    [arc moveToPoint:CGPointMake(x - 17, y)];
+    [arc addCurveToPoint:CGPointMake(x, y - 17)
+           controlPoint1:CGPointMake(x - 5, y)
+           controlPoint2:CGPointMake(x, y - 5)];
+    arc.lineCapStyle = kCGLineCapRound;
+    arc.lineWidth = 5;
+    [[UIColor.systemBackgroundColor colorWithAlphaComponent:0.55] setStroke];
+    [arc stroke];
+    arc.lineWidth = 3;
+    [[UIColor.labelColor colorWithAlphaComponent:0.42] setStroke];
+    [arc stroke];
+}
+
+- (void)traitCollectionDidChange:(UITraitCollection *)previous {
+    [super traitCollectionDidChange:previous];
+    if ([self.traitCollection hasDifferentColorAppearanceComparedToTraitCollection:previous]) {
+        [self setNeedsDisplay];
+    }
 }
 @end

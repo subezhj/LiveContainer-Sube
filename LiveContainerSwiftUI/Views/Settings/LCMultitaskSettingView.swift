@@ -7,6 +7,36 @@
 
 import SwiftUI
 
+private struct DockIconControls: View {
+    @AppStorage("LCDockIconPercent", store: LCUtils.appGroupUserDefault) private var percent = 68.0
+    @AppStorage("LCDockIconSpacing", store: LCUtils.appGroupUserDefault) private var spacing = 8.0
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 8) {
+            HStack {
+                Text("图标大小")
+                Spacer()
+                Text("\(Int(percent))%").monospacedDigit().foregroundColor(.secondary)
+            }
+            Slider(value: $percent, in: 52...80, step: 2) { Text("图标大小") }
+            HStack {
+                Text("图标间距")
+                Spacer()
+                Text("\(Int(spacing)) pt").monospacedDigit().foregroundColor(.secondary)
+            }
+            Slider(value: $spacing, in: 2...20, step: 1) { Text("图标间距") }
+            Text("大小按悬浮坞宽度计算，空间不足时会自动缩小。")
+                .font(.caption).foregroundColor(.secondary)
+            Button("恢复图标默认值") {
+                percent = 68
+                spacing = 8
+            }
+            .buttonStyle(.borderless)
+        }
+        .padding(.vertical, 4)
+    }
+}
+
 struct LCMultitaskSettingView: View {
     @AppStorage("LCMultitaskMode", store: LCUtils.appGroupUserDefault) var multitaskMode: MultitaskMode = .virtualWindow
     @AppStorage("LCLaunchInMultitaskMode") var launchInMultitaskMode = false
@@ -17,7 +47,7 @@ struct LCMultitaskSettingView: View {
     @AppStorage("LCSkipTerminatedScreen", store: LCUtils.appGroupUserDefault) var skipTerminatedScreen = false
     @AppStorage("LCRestartTerminatedApp", store: LCUtils.appGroupUserDefault) var restartTerminatedApp = false
     @AppStorage("LCMaxOneAppOnStage", store: LCUtils.appGroupUserDefault) var onlyOneAppOnStage = false
-    @AppStorage("LCDockWidth", store: LCUtils.appGroupUserDefault) var dockWidth: Double = 80
+    @AppStorage("LCDockWidth", store: LCUtils.appGroupUserDefault) var dockWidth: Double = 90
     @AppStorage("LCBreathingLightColor", store: LCUtils.appGroupUserDefault) var breathingLightColorRaw: String = LCBreathingLightColor.standard.rawValue
     @AppStorage("LCDockIconPopMode", store: LCUtils.appGroupUserDefault) var iconPopMode = 0
     // Default ON (Ann 2026-12-05): the ribbon is the
@@ -108,7 +138,7 @@ struct LCMultitaskSettingView: View {
                         Text("lc.settings.dockWidth".loc)
                             .foregroundColor(.primary)
                         Spacer()
-                        Text("\(Int(dockWidth))px")
+                        Text("\(Int(dockWidth)) pt")
                             .foregroundColor(.secondary)
                             .font(.caption)
                     }
@@ -118,6 +148,7 @@ struct LCMultitaskSettingView: View {
                     .tint(.accentColor)
                 }
                 .padding(.vertical, 4)
+                DockIconControls()
                 // The color opens a sheet of round
                 // swatches instead of a plain list (Ann
                 // 2026-11-27: the list was ugly; a

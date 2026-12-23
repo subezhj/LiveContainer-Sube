@@ -8,9 +8,7 @@
 #import "../../LiveContainer/Localization.h"
 #import "utils.h"
 
-// 操作栏高度（Ann 2026-11-22 定）：36，比上游的 44 矮一截、
-// 和 macOS 风的三钮更协调。右下缩放把手仍是 44×44（单独常量，
-// 不再跟栏高绑在一起）。
+static const CGFloat LCWindowRadius = 24;
 static const CGFloat LCWindowBarHeight = 36;
 static const CGFloat LCResizeHandleSize = 44;
 @interface DecoratedAppSceneViewController() <UIGestureRecognizerDelegate, UIContextMenuInteractionDelegate>
@@ -22,11 +20,15 @@ static const CGFloat LCResizeHandleSize = 44;
 @property(nonatomic) UIButton *maximizeButton;
 
 @property(nonatomic) UIView *lightsView;
+@property(nonatomic, strong) UIView *windowSurface;
+@property(nonatomic, strong) NSLayoutConstraint *surfaceTop;
+@property(nonatomic, strong) NSLayoutConstraint *surfaceBottom;
 @property(nonatomic) UIButton *menuButton;
 @property(nonatomic) bool isAppTerminationRequested;
 @property(nonatomic) BOOL cornerMenuActive;
 @property(nonatomic) BOOL isMinimizing;
-- (UIButton *)trafficLightButtonWithColor:(UIColor *)color action:(SEL)action;
+- (UIButton *)windowButton:(NSString *)symbol label:(NSString *)label action:(SEL)action;
+- (void)updateZoomButton;
 - (NSArray<UIMenuElement *> *)windowMenuElements;
 @end
 
@@ -64,38 +66,42 @@ static const CGFloat LCResizeHandleSize = 44;
     
     [MultitaskDockManager.shared addRunningApp:windowName appUUID:dataUUID view:self.view];
     
-    // 操作栏（Ann 2026-11-22 定，macOS 风）：左边一排——三个
-    // 实心红黄绿圆点（关 / 最小化 / 最大化，圆内不放符号）加一
-    // 个箭头钮（点开还是原来的 PID 菜单，见 windowMenuElements），
-    // 等距排列；中间不显示 App 名字，右边留空。
-    // 按钮不走导航栏的 item 系统：这条独立栏（非导航控制器托管）
-    // 的 item 布局由栏内部说了算——自定义视图会被拉宽（箭头圆
-    // 变药丸）、整组偏下约 4 点。改成窗口视图上的悬浮层：约束
-    // 对着栏的中心线定位，栏只剩背景和拖动。
-    UIView *lightsView = [[UIView alloc] initWithFrame:CGRectMake(0, 0, 144, 36)];
+    UIView *lightsView = [[UIView alloc] init];
     self.lightsView = lightsView;
-    UIButton *closeButton = [self trafficLightButtonWithColor:[UIColor colorWithRed:1.0 green:0.373 blue:0.341 alpha:1.0] action:@selector(closeWindow)];
-    closeButton.frame = CGRectMake(0, 0, 36, 36);
-    [lightsView addSubview:closeButton];
-    UIButton *minimizeButton = [self trafficLightButtonWithColor:[UIColor colorWithRed:0.996 green:0.737 blue:0.180 alpha:1.0] action:@selector(minimizeWindow)];
-    minimizeButton.frame = CGRectMake(36, 0, 36, 36);
-    [lightsView addSubview:minimizeButton];
-    self.maximizeButton = [self trafficLightButtonWithColor:[UIColor colorWithRed:0.157 green:0.784 blue:0.251 alpha:1.0] action:@selector(maximizeWindow)];
-    self.maximizeButton.frame = CGRectMake(72, 0, 36, 36);
-    [lightsView addSubview:self.maximizeButton];
-
-    // 箭头钮排在绿点后面做第四个（Ann 2026-11-22 晚定）：和圆
-    // 点同样的间距、同样的点击区，不要圆圈描边，只留箭头本
-    // 身。箭头用苹果自家的 SF Symbol，字号和圆点同径（20），
-    // 在 36 高的钮里居中、和圆点同一条中心线（Ann 晚补：不能
-    // 偏下、不能比圆点小）。四个钮的点击区是 36×36 且首尾相
-    // 接、没有缝——点空会落到画面上触发 App 自己的顶栏动作
-    // （呼出搜索、回顶部），钮又小，必须把可点范围铺满。
-    UIButton *menuButton = [UIButton buttonWithType:UIButtonTypeCustom];
-    menuButton.frame = CGRectMake(108, 0, 36, 36);
-    UIImageSymbolConfiguration *chevronConfig = [UIImageSymbolConfiguration configurationWithPointSize:20 weight:UIFontWeightSemibold];
-    [menuButton setImage:[[UIImage systemImageNamed:@"chevron.down"] imageWithConfiguration:chevronConfig] forState:UIControlStateNormal];
-    menuButton.tintColor = UIColor.secondaryLabelColor;
+    UIButton *close = [self windowButton:@"xmark" label:@"关闭窗口" action:@selector(closeWindow)];
+    close.tintColor = UIColor.systemRedColor;
+    UIButton *minimize = [self windowButton:@"minus" label:@"最小化" action:@selector(minimizeWindow)];
+    self.maximizeButton = [self windowButton:@"arrow.up.left.and.arrow.down.right" label:@"最大化" action:@selector(maximizeWindow)];
+    [self updateZoomButton];
+    UIButton *menuButton = [self windowButton:@"ellipsis" label:@"更多操作" action:NULL];
+    // The glass is inset vertically, leaving all four touch targets at 36 x 36.
+    UIVisualEffectView *glass = [[UIVisualEffectView alloc] initWithEffect:
+        [UIBlurEffect effectWithStyle:UIBlurEffectStyleSystemMaterial]];
+    glass.userInteractionEnabled = NO;
+    glass.clipsToBounds = YES;
+    glass.layer.cornerRadius = 16;
+    glass.layer.borderWidth = 0.75;
+    glass.layer.borderColor = [UIColor colorWithWhite:1 alpha:0.48].CGColor;
+    lightsView.layer.shadowColor = UIColor.blackColor.CGColor;
+    lightsView.layer.shadowOpacity = 0.16;
+    lightsView.layer.shadowRadius = 6;
+    lightsView.layer.shadowOffset = CGSizeMake(0, 2);
+    UIStackView *controls = [[UIStackView alloc] initWithArrangedSubviews:@[close, minimize, self.maximizeButton, menuButton]];
+    controls.distribution = UIStackViewDistributionFillEqually;
+    for (UIView *item in @[glass, controls]) {
+        item.translatesAutoresizingMaskIntoConstraints = NO;
+        [lightsView addSubview:item];
+    }
+    [NSLayoutConstraint activateConstraints:@[
+        [glass.centerXAnchor constraintEqualToAnchor:lightsView.centerXAnchor],
+        [glass.centerYAnchor constraintEqualToAnchor:lightsView.centerYAnchor],
+        [glass.widthAnchor constraintEqualToConstant:144],
+        [glass.heightAnchor constraintEqualToConstant:32],
+        [controls.leadingAnchor constraintEqualToAnchor:lightsView.leadingAnchor],
+        [controls.trailingAnchor constraintEqualToAnchor:lightsView.trailingAnchor],
+        [controls.topAnchor constraintEqualToAnchor:lightsView.topAnchor],
+        [controls.bottomAnchor constraintEqualToAnchor:lightsView.bottomAnchor]
+    ]];
     __weak typeof(self) weakSelf = self;
     UIDeferredMenuElement *deferredMenu = [UIDeferredMenuElement elementWithUncachedProvider:^(void (^ _Nonnull completion)(NSArray<UIMenuElement *> * _Nonnull)) {
         completion(weakSelf ? [weakSelf windowMenuElements] : @[]);
@@ -103,14 +109,10 @@ static const CGFloat LCResizeHandleSize = 44;
     menuButton.menu = [UIMenu menuWithChildren:@[deferredMenu]];
     menuButton.showsMenuAsPrimaryAction = YES;
     self.menuButton = menuButton;
-    [lightsView addSubview:menuButton];
-
-    // 悬浮层定位：整组左缘离窗边 18（第一个圆点左缘 26）；
-    // 对着栏的垂直中心，栏在顶部还是底部都跟着栏走。
-    [self.view addSubview:lightsView];
+    [self.view insertSubview:lightsView belowSubview:self.resizeHandle];
     lightsView.translatesAutoresizingMaskIntoConstraints = NO;
     [NSLayoutConstraint activateConstraints:@[
-        [lightsView.leadingAnchor constraintEqualToAnchor:self.view.leadingAnchor constant:18],
+        [lightsView.centerXAnchor constraintEqualToAnchor:self.navigationBar.centerXAnchor],
         [lightsView.centerYAnchor constraintEqualToAnchor:self.navigationBar.centerYAnchor],
         [lightsView.widthAnchor constraintEqualToConstant:144],
         [lightsView.heightAnchor constraintEqualToConstant:36],
@@ -119,15 +121,25 @@ static const CGFloat LCResizeHandleSize = 44;
         lightsView.hidden = YES;
     }
 
+    // Animate only the presentation layer so the scene keeps its final frame.
+    [self.view layoutIfNeeded];
+    BOOL reduced = UIAccessibilityIsReduceMotionEnabled();
+    CABasicAnimation *fade = [CABasicAnimation animationWithKeyPath:@"opacity"];
+    fade.fromValue = @0;
+    fade.toValue = @1;
+    fade.duration = reduced ? 0.14 : 0.22;
+    [self.view.layer addAnimation:fade forKey:@"lc.open.fade"];
+    if (!reduced) {
+        CABasicAnimation *zoom = [CABasicAnimation animationWithKeyPath:@"transform.scale"];
+        zoom.fromValue = @(_isMaximized ? 0.94 : 0.86);
+        zoom.toValue = @1;
+        zoom.duration = 0.32;
+        zoom.timingFunction = [CAMediaTimingFunction functionWithControlPoints:0.18 :0.85 :0.25 :1];
+        [self.view.layer addAnimation:zoom forKey:@"lc.open.zoom"];
+    }
     return self;
 }
 
-// 箭头钮菜单的元素：就是原来点标题弹出的 PID 菜单的内容（PID
-// 一行 + 复制 PID / PiP 开关 / 缩放滑杆），直接作为菜单元素返回，
-// 不能再包一层 UIMenu——那样点箭头会先弹一个子菜单（Ann
-// 2026-11-22 真机发现）。每次打开时现建，PID 和运行状态都是
-// 最新的（标题菜单的 provider 语义用延迟元素复刻）；PID 行是
-// 禁用态，只展示不可点。
 - (NSArray<UIMenuElement *> *)windowMenuElements {
     if (!self.appSceneVC.isAppRunning) {
         UIAction *terminated = [UIAction actionWithTitle:NSLocalizedString(@"lc.multitaskAppWindow.appTerminated", nil) image:nil identifier:nil handler:^(UIAction * _Nonnull action) {}];
@@ -157,26 +169,22 @@ static const CGFloat LCResizeHandleSize = 44;
 }
 
 
-// 一个红绿灯钮：36×36 的点击区里居中放 20 的实心圆，纯色、
-// 不放符号（Ann 2026-11-22 晚定，跟 macOS 一样；尺寸 2026-11-23
-// 由 16 放大到 20）。
-- (UIButton *)trafficLightButtonWithColor:(UIColor *)color action:(SEL)action {
-    UIButton *button = [UIButton buttonWithType:UIButtonTypeCustom];
-    UIView *dot = [[UIView alloc] initWithFrame:CGRectMake(8, 8, 20, 20)];
-    dot.backgroundColor = color;
-    dot.layer.cornerRadius = 10;
-    dot.layer.borderWidth = 0.5;
-    dot.layer.borderColor = [UIColor colorWithWhite:0 alpha:0.15].CGColor;
-    dot.userInteractionEnabled = NO;
-    [button addSubview:dot];
-    [button addTarget:self action:action forControlEvents:UIControlEventTouchUpInside];
+- (UIButton *)windowButton:(NSString *)symbol label:(NSString *)label action:(SEL)action {
+    UIButton *button = [UIButton buttonWithType:UIButtonTypeSystem];
+    button.tintColor = UIColor.labelColor;
+    button.accessibilityLabel = label;
+    [button setPreferredSymbolConfiguration:[UIImageSymbolConfiguration configurationWithPointSize:13 weight:UIImageSymbolWeightSemibold]
+                            forImageInState:UIControlStateNormal];
+    [button setImage:[UIImage systemImageNamed:symbol] forState:UIControlStateNormal];
+    if (action) [button addTarget:self action:action forControlEvents:UIControlEventTouchUpInside];
     return button;
 }
 
-// 箭头钮的位置恒定（右、居中于栏）；只有操作栏在底部时，右下
-// 角有缩放把手，箭头钮的右边距加大给把手让位（左置三钮不受
-// 影响）。
-
+- (void)updateZoomButton {
+    NSString *symbol = self.isMaximized ? @"arrow.down.right.and.arrow.up.left" : @"arrow.up.left.and.arrow.down.right";
+    [self.maximizeButton setImage:[UIImage systemImageNamed:symbol] forState:UIControlStateNormal];
+    self.maximizeButton.accessibilityLabel = self.isMaximized ? @"还原窗口" : @"最大化";
+}
 
 - (void)setupDecoratedView {
     CGFloat navBarHeight = LCWindowBarHeight;
@@ -205,17 +213,34 @@ static const CGFloat LCResizeHandleSize = 44;
         navigationBar.alpha = 0;
         navigationBar.hidden = YES;
     }
-    // 栏上不显示 App 名字（Ann 2026-11-22 定），标题留空。
+    UINavigationBarAppearance *appearance = [[UINavigationBarAppearance alloc] init];
+    [appearance configureWithTransparentBackground];
+    appearance.shadowColor = UIColor.clearColor;
+    navigationBar.standardAppearance = appearance;
+    navigationBar.scrollEdgeAppearance = appearance;
+    navigationBar.compactAppearance = appearance;
     UINavigationItem *navigationItem = [[UINavigationItem alloc] initWithTitle:@""];
     navigationBar.items = @[navigationItem];
     
     self.view.axis = UILayoutConstraintAxisVertical;
-    self.view.backgroundColor = UIColor.systemBackgroundColor;
-    // 窗口圆角 16（原 10）：操作栏贴在窗口顶部、左右两角跟着
-    // 窗口一起圆（masksToBounds 裁切），和新栏更协调。最大化时
-    // 圆角归零：圆角会在屏幕顶边左右各留一块黑三角，看着像黑线
-    // （Ann 2026-11-22 真机发现），归零后和屏幕无缝衔接。
-    self.view.layer.cornerRadius = _isMaximized ? 0 : 16;
+    self.view.backgroundColor = UIColor.clearColor;
+    UIView *surface = [[UIView alloc] init];
+    self.windowSurface = surface;
+    surface.backgroundColor = UIColor.systemBackgroundColor;
+    surface.userInteractionEnabled = NO;
+    surface.layer.cornerCurve = kCACornerCurveContinuous;
+    surface.layer.cornerRadius = _isMaximized ? 0 : LCWindowRadius;
+    surface.translatesAutoresizingMaskIntoConstraints = NO;
+    [self.view insertSubview:surface atIndex:0];
+    self.surfaceTop = [surface.topAnchor constraintEqualToAnchor:self.view.topAnchor];
+    self.surfaceBottom = [surface.bottomAnchor constraintEqualToAnchor:self.view.bottomAnchor];
+    [NSLayoutConstraint activateConstraints:@[
+        self.surfaceTop, self.surfaceBottom,
+        [surface.leadingAnchor constraintEqualToAnchor:self.view.leadingAnchor],
+        [surface.trailingAnchor constraintEqualToAnchor:self.view.trailingAnchor]
+    ]];
+    self.view.layer.cornerCurve = kCACornerCurveContinuous;
+    self.view.layer.cornerRadius = _isMaximized ? 0 : LCWindowRadius;
     self.view.layer.masksToBounds = YES;
 
     self.navigationBar = navigationBar;
@@ -232,7 +257,7 @@ static const CGFloat LCResizeHandleSize = 44;
     } else {
         [self.view addArrangedSubview:fixedPositionContentView];
     }
-    [self.view sendSubviewToBack:fixedPositionContentView];
+    [self.view insertSubview:fixedPositionContentView aboveSubview:self.windowSurface];
     
     self.contentView = [[UIView alloc] initWithFrame:contentFrame];
     self.contentView.layer.anchorPoint = self.contentView.layer.position = CGPointMake(0, 0);
@@ -260,11 +285,11 @@ static const CGFloat LCResizeHandleSize = 44;
     [self.resizeHandle addGestureRecognizer:resizeGesture];
     [self.view addSubview:self.resizeHandle];
     
-    self.view.layer.borderWidth = _isMaximized ? 0.0 : 1.0;
-    self.view.layer.borderColor = UIColor.secondarySystemBackgroundColor.CGColor;
+    self.windowSurface.layer.borderWidth = _isMaximized ? 0.0 : 0.5;
+    self.windowSurface.layer.borderColor = [UIColor colorWithWhite:0.5 alpha:0.26].CGColor;
     
     [self addChildViewController:_appSceneVC];
-    [self.view insertSubview:_appSceneVC.view atIndex:0];
+    [self.view insertSubview:_appSceneVC.view aboveSubview:self.windowSurface];
     _appSceneVC.view.translatesAutoresizingMaskIntoConstraints = NO;
     
     // 初始布局不带动画：见 updateVerticalConstraintsAnimated 的注释。
@@ -430,8 +455,9 @@ static const CGFloat LCResizeHandleSize = 44;
         CGRect newFrame = CGRectMake(self.originalFrame.origin.x * maxFrame.size.width, self.originalFrame.origin.y * maxFrame.size.height, self.originalFrame.size.width, self.originalFrame.size.height);
         [UIView animateWithDuration:0.3 delay:0 options:UIViewAnimationOptionCurveEaseInOut animations:^{
             self.view.frame = newFrame;
-            self.view.layer.borderWidth = 1;
-            self.view.layer.cornerRadius = 16;
+            self.windowSurface.layer.borderWidth = 0.5;
+            self.view.layer.cornerRadius = LCWindowRadius;
+            self.windowSurface.layer.cornerRadius = LCWindowRadius;
             self.resizeHandle.alpha = 1;
             
             [self.appSceneVC updateSettingsWithBlock:updateSettingsBlock];
@@ -439,6 +465,8 @@ static const CGFloat LCResizeHandleSize = 44;
             [self.view layoutIfNeeded];
         } completion:^(BOOL finished) {
             self.isMaximized = NO;
+            [self updateZoomButton];
+            [self updateVerticalConstraintsAnimated:NO];
             [[MultitaskDockManager shared] updateStatusBarFix];
             [self updateCornerHandles];
         }];
@@ -449,10 +477,12 @@ static const CGFloat LCResizeHandleSize = 44;
         [self updateOriginalFrame];
         [UIView animateWithDuration:0.3 delay:0 options:UIViewAnimationOptionCurveEaseInOut animations:^{
             self.isMaximized = YES;
+            [self updateZoomButton];
             [self updateVerticalConstraints];
             
-            self.view.layer.borderWidth = 0;
+            self.windowSurface.layer.borderWidth = 0;
             self.view.layer.cornerRadius = 0;
+            self.windowSurface.layer.cornerRadius = 0;
             self.resizeHandle.alpha = 0;
             
             [self.appSceneVC updateSettingsWithBlock:updateSettingsBlock];
@@ -491,7 +521,7 @@ static const CGFloat LCResizeHandleSize = 44;
         label.numberOfLines = 0;
         label.text = NSLocalizedString(@"lc.multitaskAppWindow.appTerminated", @"");
         label.textAlignment = NSTextAlignmentCenter;
-        [self.view insertSubview:label atIndex:0];
+        [self.view insertSubview:label aboveSubview:self.windowSurface];
     }
 }
 
@@ -599,8 +629,7 @@ static const CGFloat LCResizeHandleSize = 44;
         } else {
             [self.view insertArrangedSubview:self.navigationBar atIndex:0];
         }
-        // 按钮组恒在左侧、跟着栏的中心线走，栏换到顶部还是
-        // 底部都不用单独调整。
+        // The floating controls track the bar's center on either edge.
         [self updateVerticalConstraints];
         
         if(_isMaximized) {
@@ -648,8 +677,10 @@ static const CGFloat LCResizeHandleSize = 44;
     [sender setTranslation:CGPointZero inView:self.view];
 
     CGRect frame = self.view.frame;
-    frame.size.width = MAX(50, frame.size.width + point.x);
-    frame.size.height = MAX(50, frame.size.height + point.y);
+    // Reserve separate touch regions even when the menu sits next to the resize handle.
+    CGFloat minimumWidth = [self shouldHideWindowBar] ? 2 * LCResizeHandleSize : 232;
+    frame.size.width = MAX(minimumWidth, frame.size.width + point.x);
+    frame.size.height = MAX(2 * LCResizeHandleSize, frame.size.height + point.y);
     self.view.frame = frame;
     [self updateOriginalFrame];
 }
@@ -669,19 +700,7 @@ static const CGFloat LCResizeHandleSize = 44;
     return [NSUserDefaults.lcUserDefaults boolForKey:@"LCHideWindowBar"];
 }
 
-// 四角把手（Ann 2026-11-22 定）：形态照抄右下角现有的缩放把手
-// （ResizeHandleView，44×44、半透明白三角），只是功能不同——
-// 左上移动、右上最大化、左下最小化（右下缩放是原有的，
-// 不归这里管）。2026-11-23 Ann 补：四角原本缺关闭——左下长按
-// 0.5 秒 = 关闭（中震动，和红点一样不确认）；右上长按 = 呼出
-// 箭头钮的菜单（上下文菜单）。仅在「隐藏操作栏」开启时生效：
-// 操作栏在时有它的按钮和拖动，不需要四角。ResizeHandleView 的三角长在右下
-// 角（东南），其余三个角靠旋转/翻转把手视图把三角转过去：
-// 左上 = 旋转 180° 到西北；右上 = 垂直翻转 (1,-1) 到东北；
-// 左下 = 水平翻转 (-1,1) 到西南。（右上/左下的翻转曾经写反，
-// 三角跑到了把手框的内侧角，Ann 2026-11-22 真机发现后修正。）
-// 注意：三角不能全透明——试过只藏楔形子视图，四角操作全部
-// 失效（Ann 2026-11-22 真机证伪），已恢复上游的半透明楔形。
+// 隐藏栏时，四个角沿用右下角弧线的旋转或镜像。触控范围保持 44 pt。
 // 右上把手的点击：上下文菜单（长按）刚弹过时，这次抬手是长按
 // 的收尾，不算点击最大化。这里只做最大化、不做还原（Ann
 // 2026-11-23 定）：最大化后四角把手全部隐藏，这个把手根本点
@@ -739,9 +758,9 @@ static const CGFloat LCResizeHandleSize = 44;
         [self.moveHandle addGestureRecognizer:move];
         [self.view addSubview:self.moveHandle];
         // 右上：最大化（点击）+ 长按菜单。这里分两层：把手本体
-        // 带垂直翻转（三角转到东北角），而 UIContextMenuInteraction
+        // 带垂直翻转（弧线转到东北角），而 UIContextMenuInteraction
         // 弹出时会接管宿主视图的 transform 做抬起动画——翻转和
-        // 它压在同一个视图上，长按时三角被扯得翻回去还变形
+        // 它压在同一个视图上，长按时弧线被扯得翻回去还变形
         // （Ann 2026-11-24 真机发现）。所以外层用一个不带任何
         // 变换的普通容器承载点击和上下文菜单，翻转把手只作子
         // 视图负责长相并关掉交互，触摸全部走容器。
@@ -788,6 +807,9 @@ static const CGFloat LCResizeHandleSize = 44;
     void (^changes)(void) = ^{
         BOOL bottomWindowBar = [NSUserDefaults.lcSharedDefaults boolForKey:@"LCMultitaskBottomWindowBar"];
         BOOL hideWindowBar = [self shouldHideWindowBar];
+        CGFloat inset = (hideWindowBar || self.isMaximized) ? 0 : 14;
+        self.surfaceTop.constant = bottomWindowBar ? 0 : inset;
+        self.surfaceBottom.constant = bottomWindowBar ? -inset : 0;
         CGFloat navBarHeight = hideWindowBar ? 0 : LCWindowBarHeight;
         self.navigationBar.alpha = hideWindowBar ? 0 : 1;
         self.navigationBar.hidden = hideWindowBar;
