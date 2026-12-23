@@ -196,7 +196,6 @@ class AppInfoProvider {
         static let defaultDockWidth: CGFloat = 90.0
         static let minAdaptiveDockWidth: CGFloat = 50.0
         static let minAdaptiveIconSize: CGFloat = 10.0
-        static let maxIconSize: CGFloat = 100.0
         static let initialDockShowHeight: CGFloat = 120.0
 
         // MARK: - Margins & Padding
@@ -251,135 +250,61 @@ class AppInfoProvider {
         static let slideSpringVelocity: CGFloat = 0.3
     }
     
-    // Original dock width from user settings (without auto-adjustment)
-    // At the minimum dock width, compress gaps and tiles together on short screens.
-    private var compactScale: CGFloat {
-        guard !apps.isEmpty else { return 1 }
-        let width = Constants.minAdaptiveDockWidth
-        let icon = width * iconToWidthRatio
-        let end = max(0, (width - (width * width - icon * icon).squareRoot()) / 2 - 4) + 9
-        let budget = (safeAreaHeight - 2 * Constants.adaptiveWidthVerticalMargin) * Constants.maxHeightRatioOfAvailableArea
-        let content = CGFloat(apps.count + 1) * icon + CGFloat(apps.count) * preferredSpacing
-        return min(1, max(0, budget - Constants.dockVerticalPadding - 2 * end) / content)
-    }
+    private struct DockPreferences {
+        let width, ratio, gap: CGFloat
 
-    var dockContentSpacing: CGFloat {
-        let scale = compactScale
-        guard scale < 1 else { return preferredSpacing }
-        let width = Constants.minAdaptiveDockWidth
-        let remaining = (safeAreaHeight - 2 * Constants.adaptiveWidthVerticalMargin) * Constants.maxHeightRatioOfAvailableArea
-            - Constants.dockVerticalPadding - 2 * dockEndExtra(for: width)
-            - CGFloat(apps.count + 1) * calculateIconSize(for: width)
-        return min(preferredSpacing * scale, max(0, remaining / CGFloat(apps.count)))
-    }
-
-    private var preferredSpacing: CGFloat {
-        let value = LCUtils.appGroupUserDefault.double(forKey: "LCDockIconSpacing")
-        return value > 0 ? min(20, max(2, CGFloat(value))) : 8
-    }
-
-    private var iconToWidthRatio: CGFloat {
-        let percent = LCUtils.appGroupUserDefault.double(forKey: "LCDockIconPercent")
-        return percent > 0 ? min(0.80, max(0.52, CGFloat(percent) / 100)) : 0.68
-    }
-
-    private var originalDockWidth: CGFloat {
-        let storedValue = LCUtils.appGroupUserDefault.double(forKey: "LCDockWidth")
-        return storedValue > 0 ? CGFloat(storedValue) : Constants.defaultDockWidth
-    }
-    
-    // Calculate adaptive dock width (auto-adjust when exceeding safe area)
-    public var dockWidth: CGFloat {
-        guard !apps.isEmpty else { return originalDockWidth }
-        
-        let totalVerticalMargin = Constants.adaptiveWidthVerticalMargin * 2
-        let availableHeight = self.safeAreaHeight - totalVerticalMargin
-        
-        let maxSafeHeight = availableHeight * Constants.maxHeightRatioOfAvailableArea
-        
-        if compactScale < 1 { return Constants.minAdaptiveDockWidth }
-        let userWidth = originalDockWidth
-        let iconSize = calculateIconSize(for: userWidth)
-        let requiredHeight = expandedDockHeight(for: userWidth, iconSize: iconSize)
-        
-        guard requiredHeight > maxSafeHeight else { return userWidth }
-        // Include the home tile, all gaps and curved end padding in the fit.
-        var low = Constants.minAdaptiveDockWidth
-        var high = userWidth
-        for _ in 0..<8 {
-            let mid = (low + high) / 2
-            if expandedDockHeight(for: mid, iconSize: calculateIconSize(for: mid)) <= maxSafeHeight {
-                low = mid
-            } else {
-                high = mid
+        init() {
+            let defaults = LCUtils.appGroupUserDefault
+            func setting(_ key: String, _ fallback: CGFloat, _ range: ClosedRange<CGFloat>) -> CGFloat {
+                let value = CGFloat(defaults.double(forKey: key))
+                return value > 0 ? min(range.upperBound, max(range.lowerBound, value)) : fallback
             }
+            width = setting("LCDockWidth", Constants.defaultDockWidth, 50...100)
+            ratio = setting("LCDockIconPercent", 68, 52...80) / 100
+            gap = setting("LCDockIconSpacing", 8, 2...20)
         }
-        return low
-    }
-    
-    // Calculate icon size based on dock width
-    private func calculateIconSize(for width: CGFloat) -> CGFloat {
-        let iconSize = width * iconToWidthRatio * compactScale
-        return max(Constants.minAdaptiveIconSize, min(Constants.maxIconSize, iconSize))
     }
 
-    /// Extra end inset the pill shape needs beyond the side
-    /// padding. A capsule's end is a semicircle of radius width/2;
-    /// a square icon of the adaptive size only fits under that
-    /// curve once its top edge clears
-    /// width/2 - sqrt(width² - icon²)/2 — with the plain side
-    /// padding the first icon's corners cross the glass outline
-    /// (Ann 2026-11-22). Two points of air on top of the bare
-    /// geometric minimum.
-    func dockEndExtra(for width: CGFloat) -> CGFloat {
-        let iconSize = calculateIconSize(for: width)
-        let needed = width / 2 - (width * width - iconSize * iconSize).squareRoot() / 2
-        // The +2 is the original snug fit; the extra +7 is
-        // breathing room (Ann 2026-11-23: with the end icons
-        // grazing the arc — a couple of points of glass at their
-        // corners against ~17 at the tip — the pill's ends read
-        // as pointy; more glass around the end icons makes the
-        // caps read round instead).
-        return max(0, needed - 4) + 9
+    private var dockPreferences = DockPreferences()
+    private struct DockLayout {
+        let width, icon, gap, end, height: CGFloat
     }
 
-    private func expandedDockBaseHeight(for width: CGFloat, iconSize: CGFloat) -> CGFloat {
-        // Expanded dock contents: (apps.count + 1) equal tiles —
-        // the app icons and the home tile at the bottom, which is
-        // icon-sized like the rest — with apps.count gaps between
-        // them. The pill's curved ends add their own allowance on
-        // top of the vertical padding, mirrored by the layout's
-        // vertical padding. (Until 2026-11-26 the home tile's
-        // allowance used the deleted collapse button's size
-        // formula — 0.7 ratio, 44–80 clamp — leaving up to ~10pt
-        // of phantom height at narrow dock widths.)
-        let spacingCount = max(self.apps.count, 0)
-        let totalSpacingHeight = CGFloat(spacingCount) * dockContentSpacing
-        return Constants.dockVerticalPadding + iconSize + totalSpacingHeight + 2 * dockEndExtra(for: width)
+    // Both possible end-cap heights are linear in width. Solve both limits
+    // directly instead of repeatedly measuring the dock during a drag.
+    private var dockLayout: DockLayout {
+        let prefs = dockPreferences
+        let count = CGFloat(apps.count)
+        let tiles = count + 1
+        let budget = (safeAreaHeight - 2 * Constants.adaptiveWidthVerticalMargin)
+            * Constants.maxHeightRatioOfAvailableArea - Constants.dockVerticalPadding
+        let slope = 1 - (1 - prefs.ratio * prefs.ratio).squareRoot()
+        let free = budget - count * prefs.gap
+        let flatLimit = (free - 18) / (tiles * prefs.ratio)
+        let roundLimit = (free - 10) / (tiles * prefs.ratio + slope)
+        let limit = count == 0 ? prefs.width : min(flatLimit, roundLimit)
+        let width = max(Constants.minAdaptiveDockWidth, min(prefs.width, limit))
+        let content = tiles * width * prefs.ratio + count * prefs.gap
+        let available = budget - max(18, 10 + width * slope)
+        let scale = limit < width ? max(0, min(1, available / content)) : 1
+        let icon = max(Constants.minAdaptiveIconSize, width * prefs.ratio * scale)
+        let end = max(9, 5 + (width - (width * width - icon * icon).squareRoot()) / 2)
+        let remaining = budget - tiles * icon - 2 * end
+        let gap = count > 0 ? min(prefs.gap * scale, max(0, remaining / count)) : prefs.gap
+        let height = Constants.dockVerticalPadding + tiles * icon + count * gap + 2 * end
+        return DockLayout(width: width, icon: icon, gap: gap, end: end, height: height)
     }
 
-    private func expandedDockHeight(for width: CGFloat, iconSize: CGFloat) -> CGFloat {
-        let baseHeight = expandedDockBaseHeight(for: width, iconSize: iconSize)
-        let iconHeight = CGFloat(self.apps.count) * iconSize
-        return baseHeight + iconHeight
-    }
-
-    private func collapsedDockHeight(for width: CGFloat) -> CGFloat {
-        // 收起帧高直接等于宽（Ann 2026-11-23 定）：收起帧是个
-        // 正方形——把手取这个高度，展开/收起的压扁也以它为
-        // 纵向目标。旧公式（留白 30 + 按钮尺寸）是收起态还有
-        // 按钮瓷砖时代的遗留。
-        return width
-    }
-    
-
-    // Calculate adaptive icon size
-    public var adaptiveIconSize: CGFloat {
-        return calculateIconSize(for: dockWidth)
-    }
+    public var dockWidth: CGFloat { dockLayout.width }
+    public var adaptiveIconSize: CGFloat { dockLayout.icon }
+    var dockContentSpacing: CGFloat { dockLayout.gap }
+    var dockEndExtra: CGFloat { dockLayout.end }
 
     public var keyWindow: UIWindow? {
-        (UIApplication.shared.connectedScenes.first as? UIWindowScene)?.windows.first
+        if let window = windowHostingView.window { return window }
+        let scenes = UIApplication.shared.connectedScenes.compactMap { $0 as? UIWindowScene }
+        let scene = scenes.first { $0.activationState == .foregroundActive } ?? scenes.first
+        return scene?.windows.first
     }
 
     public var safeAreaInsets: UIEdgeInsets {
@@ -390,12 +315,15 @@ class AppInfoProvider {
     }
 
     private var safeAreaHeight: CGFloat {
-        keyWindow!.bounds.height - safeAreaInsets.top - safeAreaInsets.bottom
+        guard let window = keyWindow else { return UIScreen.main.bounds.height }
+        return window.bounds.inset(by: window.safeAreaInsets).height
     }
     
     override init() {
         super.init()
-        keyWindow!.rootViewController!.view.subviews.first!.addSubview(self.windowHostingView)
+        attachWindowHost()
+        NotificationCenter.default.addObserver(self, selector: #selector(attachWindowHost),
+            name: UIWindow.didBecomeKeyNotification, object: nil)
         setupDockView()
         NotificationCenter.default.addObserver(
             self,
@@ -421,6 +349,13 @@ class AppInfoProvider {
         shakeMotionManager.stopDeviceMotionUpdates()
     }
 
+    @objc private func attachWindowHost() {
+        guard windowHostingView.window == nil, let root = keyWindow?.rootViewController?.view else { return }
+        let parent = root.subviews.first ?? root
+        windowHostingView.frame = parent.bounds
+        parent.addSubview(windowHostingView)
+    }
+
     @objc private func deviceOrientationDidChange() {
         DispatchQueue.main.async {
             if self.isVisible {
@@ -431,6 +366,7 @@ class AppInfoProvider {
     
     @objc private func userDefaultsDidChange() {
         DispatchQueue.main.async {
+            self.dockPreferences = DockPreferences()
             self.settingsChanged.toggle()
             // The shake switch lands on the listener at
             // once: on starts listening, off stops it.
@@ -490,9 +426,10 @@ class AppInfoProvider {
     /// flags — the frame pass's target, and the expand
     /// slide's starting point (see expandDockFromHidden).
     private func targetDockFrame() -> CGRect {
-        let screenBounds = keyWindow!.bounds
-        let currentDockWidth = self.dockWidth
-        let dockHeight = calculateTargetDockHeight(forWidth: currentDockWidth)
+        guard let screenBounds = keyWindow?.bounds else { return .zero }
+        let layout = dockLayout
+        let currentDockWidth = layout.width
+        let dockHeight = isCollapsed ? currentDockWidth : layout.height
         let currentFrame = hostingController?.view.frame ?? .zero
         let isOnRightSide = (currentFrame.midX > screenBounds.width / 2) || (currentFrame.isEmpty)
         let targetX = calculateTargetX(
@@ -510,7 +447,7 @@ class AppInfoProvider {
 
         let newFrame = targetDockFrame()
         let currentFrame = hostingController.view.frame
-        let screenBounds = keyWindow!.bounds
+        guard let screenBounds = keyWindow?.bounds else { return }
         let isOnRightSide = (currentFrame.midX > screenBounds.width / 2) || (currentFrame.isEmpty)
 
         applyNewFrame(newFrame, for: hostingController, animated: animated)
@@ -685,8 +622,9 @@ class AppInfoProvider {
     private func applyDockPullProgress(_ progress: CGFloat) {
         guard let hostingController, let keyWindow else { return }
         let screenBounds = keyWindow.bounds
-        let width = dockWidth
-        let height = expandedDockHeight(for: width, iconSize: calculateIconSize(for: width))
+        let layout = dockLayout
+        let width = layout.width
+        let height = layout.height
         let currentFrame = hostingController.view.frame
         let isOnRightSide = (currentFrame.midX > screenBounds.width / 2) || currentFrame.isEmpty
         let restX = calculateTargetX(isDockHidden: false, isOnRightSide: isOnRightSide, dockWidth: width, screenWidth: screenBounds.width)
@@ -1666,8 +1604,8 @@ class AppInfoProvider {
         handle.useLiquidGlass = SharedModel.isLiquidGlassEnabled
         handle.pullOpenTravel = handlePullTravel
         handle.sideSwipeEnabled = sideSwipeQuickSwitchEnabled
-        let handleHeight = collapsedDockHeight(for: dockWidth)
-        let handleWidth = LCHiddenDockHandleView.handleWidth(forDockWidth: dockWidth)
+        let handleHeight = dockFrame.width
+        let handleWidth = LCHiddenDockHandleView.handleWidth(forDockWidth: handleHeight)
         handle.pillWidth = handleWidth
         // The frame is the body plus the flare space at
         // both ends; the body stays centered on the dock's
@@ -1812,17 +1750,6 @@ class AppInfoProvider {
     }
 
     // MARK: - Frame Calculation Helpers
-
-    private func calculateTargetDockHeight(forWidth width: CGFloat) -> CGFloat {
-        if isCollapsed {
-            // No height floor here: one would break the perfect
-            // circle at narrow widths (see collapsedDockHeight).
-            return collapsedDockHeight(for: width)
-        } else {
-            let currentIconSize = calculateIconSize(for: width)
-            return expandedDockHeight(for: width, iconSize: currentIconSize)
-        }
-    }
 
     func calculateTargetX(isDockHidden: Bool, isOnRightSide: Bool, dockWidth: CGFloat, screenWidth: CGFloat) -> CGFloat {
 
@@ -2169,7 +2096,7 @@ class AppInfoProvider {
             return false
         }
         
-        let screenWidth = keyWindow!.bounds.width
+        guard let screenWidth = keyWindow?.bounds.width else { return false }
         let isOnRightSide = originalFrame.origin.x > screenWidth / 2
         
         let isMovingToOtherSide = (isOnRightSide && translation.width < 0) || (!isOnRightSide && translation.width > 0)
@@ -3065,7 +2992,7 @@ public struct MultitaskDockSwiftView: View {
             // The pill's curved ends need extra room at
             // the top and bottom so the end icons stay
             // inside the glass (see dockEndExtra).
-            .padding(.vertical, dynamicPadding + dockManager.dockEndExtra(for: dockManager.dockWidth))
+            .padding(.vertical, dynamicPadding + dockManager.dockEndExtra)
             .alert("lc.multitask.closeAllTitle".loc, isPresented: $showCloseAllConfirm) {
                 Button("lc.common.no".loc, role: .cancel) {}
                 Button("lc.multitask.closeAllConfirm".loc, role: .destructive) {
@@ -3128,6 +3055,11 @@ public struct MultitaskDockSwiftView: View {
                 }
             }
             .onEnded { value in
+                guard let screenBounds = dockManager.keyWindow?.bounds else {
+                    self.dragOffset = .zero
+                    self.isMoving = false
+                    return
+                }
                 self.isMoving = true
 
                 let hcFrame = dockManager.hostingController?.view.frame ?? .zero
@@ -3135,7 +3067,6 @@ public struct MultitaskDockSwiftView: View {
                 let currentPhysicalFrame = hcFrame.offsetBy(dx: self.dragOffset.width, dy: self.dragOffset.height)
                 
                 if dockManager.isPositionChangeGesture(for: hcFrame, translation: value.translation) {
-                    let screenBounds = dockManager.keyWindow!.bounds
                     let targetX = dockManager.calculateTargetX(isDockHidden: dockManager.isDockHidden, isOnRightSide: currentPhysicalFrame.midX > screenBounds.width / 2, dockWidth: dockManager.dockWidth, screenWidth: screenBounds.width)
                     
                     let safeAreaInsets = dockManager.safeAreaInsets
@@ -3175,7 +3106,6 @@ public struct MultitaskDockSwiftView: View {
                     return
                 }
                 
-                let screenBounds = dockManager.keyWindow!.bounds
                 let safeAreaInsets = dockManager.safeAreaInsets
                 let dockVerticalMargin = MultitaskDockManager.Constants.dockVerticalMargin
                 let minY = safeAreaInsets.top + dockVerticalMargin
