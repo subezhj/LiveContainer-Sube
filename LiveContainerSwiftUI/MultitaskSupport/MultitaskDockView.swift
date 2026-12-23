@@ -276,8 +276,8 @@ class AppInfoProvider {
         let prefs = dockPreferences
         let count = CGFloat(apps.count)
         let tiles = count + 1
-        let budget = (safeAreaHeight - 2 * Constants.adaptiveWidthVerticalMargin)
-            * Constants.maxHeightRatioOfAvailableArea - Constants.dockVerticalPadding
+        let availableHeight = safeAreaHeight - 2 * Constants.adaptiveWidthVerticalMargin
+        let budget = availableHeight * Constants.maxHeightRatioOfAvailableArea - Constants.dockVerticalPadding
         let slope = 1 - (1 - prefs.ratio * prefs.ratio).squareRoot()
         let free = budget - count * prefs.gap
         let flatLimit = (free - 18) / (tiles * prefs.ratio)
@@ -291,7 +291,9 @@ class AppInfoProvider {
         let end = max(9, 5 + (width - (width * width - icon * icon).squareRoot()) / 2)
         let remaining = budget - tiles * icon - 2 * end
         let gap = count > 0 ? min(prefs.gap * scale, max(0, remaining / count)) : prefs.gap
-        let height = Constants.dockVerticalPadding + tiles * icon + count * gap + 2 * end
+        // Spend spare vertical padding before clipping minimum-size tiles.
+        let stack = tiles * icon + count * gap + 2 * end
+        let height = max(stack + 8, min(stack, budget) + Constants.dockVerticalPadding)
         return DockLayout(width: width, icon: icon, gap: gap, end: end, height: height)
     }
 
@@ -1786,13 +1788,8 @@ class AppInfoProvider {
         let safeAreaMinY = self.safeAreaInsets.top + Constants.dockVerticalMargin
         let safeAreaMaxY = screenHeight - self.safeAreaInsets.bottom - dockHeight - Constants.dockVerticalMargin
         
-        if currentFrame.height > 0 {
-            let desiredY = currentFrame.midY - dockHeight / 2
-            return max(safeAreaMinY, min(safeAreaMaxY, desiredY))
-        } else {
-            let safeAreaCenterY = safeAreaMinY + (safeAreaMaxY - safeAreaMinY) / 2
-            return max(safeAreaMinY, min(safeAreaMaxY, safeAreaCenterY - dockHeight / 2))
-        }
+        let desiredY = currentFrame.height > 0 ? currentFrame.midY - dockHeight / 2 : (safeAreaMinY + safeAreaMaxY) / 2
+        return max(safeAreaMinY, min(safeAreaMaxY, desiredY))
     }
 
     private func applyNewFrame(_ newFrame: CGRect, for hostingController: UIHostingController<AnyView>, animated: Bool) {
