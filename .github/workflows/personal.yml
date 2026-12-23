@@ -10,7 +10,7 @@ permissions:
 jobs:
   build:
     # A compatibility build can use the older runner pool when Xcode 27 is queued.
-    runs-on: ${{ contains(github.event.head_commit.message, '[xcode26]') && 'macos-26-intel' || 'xcode-27' }}
+    runs-on: ${{ contains(github.event.head_commit.message, '[xcode26]') && 'macos-26' || 'xcode-27' }}
     timeout-minutes: 45
     steps:
       - uses: actions/checkout@v4
