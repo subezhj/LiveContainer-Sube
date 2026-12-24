@@ -25,6 +25,22 @@
 #   submodule 拉不拉得到。
 
 workflows:
+  sube-standalone:
+    name: Sube LC standalone
+    instance_type: mac_mini_m2
+    max_build_duration: 45
+    environment:
+      xcode: latest
+    scripts:
+      - name: Check out pinned submodules
+        script: git submodule update --init --recursive
+      - name: Archive and package standalone app
+        script: |
+          export GITHUB_RUN_NUMBER="${BUILD_NUMBER:-1}"
+          bash .github/build_personal.sh
+    artifacts:
+      - Sube-LC.ipa
+
   ios-backup:
     name: iOS backup build
     instance_type: mac_mini_m2
