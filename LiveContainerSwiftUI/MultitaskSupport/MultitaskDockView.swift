@@ -312,6 +312,17 @@ private enum AppInfoProvider {
             }
         }
     }
+
+    // A guest app can request a host orientation change programmatically, in
+    // which case device orientation notifications do not fire. Re-sync the dock
+    // to the new window bounds explicitly.
+    @objc public func refreshDockAfterHostRotation() {
+        DispatchQueue.main.async {
+            if self.isVisible {
+                self.updateDockFrame(animated: true)
+            }
+        }
+    }
     
     @objc private func userDefaultsDidChange() {
         DispatchQueue.main.async {

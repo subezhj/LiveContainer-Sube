@@ -534,6 +534,20 @@ static const CGFloat LCResizeHandleSize = 44;
             [alert addAction:[UIAlertAction actionWithTitle:@"lc.common.copy".loc style:UIAlertActionStyleDefault handler:^(UIAlertAction * _Nonnull action) {
                 UIPasteboard.generalPasteboard.string = error.localizedDescription;
             }]];
+            if ([error.localizedDescription containsString:@"App returned from its main function with code 0"]) {
+                BOOL chinese = [NSLocale.preferredLanguages.firstObject hasPrefix:@"zh"];
+                __weak typeof(self) weakSelf = self;
+                [alert addAction:[UIAlertAction actionWithTitle:chinese ? @"改用单任务启动" : @"Run as single task"
+                                                          style:UIAlertActionStyleDefault
+                                                        handler:^(UIAlertAction * _Nonnull action) {
+                    DecoratedAppSceneViewController *strongSelf = weakSelf;
+                    if (!strongSelf) return;
+                    NSString *bundleId = strongSelf.appSceneVC.bundleId;
+                    NSString *dataUUID = strongSelf.dataUUID;
+                    [strongSelf closeWindow];
+                    [MultitaskRelaunchManager relaunchSingleTaskWithBundleId:bundleId dataUUID:dataUUID];
+                }]];
+            }
             [self presentViewController:alert animated:YES completion:nil];
         } else {
             self.pid = vc.pid;

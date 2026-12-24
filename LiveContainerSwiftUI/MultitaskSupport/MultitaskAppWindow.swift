@@ -195,6 +195,15 @@ struct MultitaskAppWindow: View {
                 if let errorMessage {
                     Text(errorMessage)
                         .font(.system(.body, design: .monospaced))
+                    if errorMessage.contains("App returned from its main function with code 0"), let appInfo {
+                        Button(Locale.preferredLanguages.first?.hasPrefix("zh") == true ? "改用单任务启动" : "Run as single task") {
+                            didRequestManualClose = true
+                            show = false
+                            requestSceneDestruction(isManual: true)
+                            MultitaskRelaunchManager.relaunchSingleTask(bundleId: appInfo.bundleId, dataUUID: appInfo.dataUUID)
+                        }
+                        .buttonStyle(.borderedProminent)
+                    }
                     Button("lc.common.copy".loc) {
                         UIPasteboard.general.string = errorMessage
                         requestSceneDestruction(isManual: true)
@@ -297,5 +306,17 @@ class MultitaskRelaunchManager: NSObject {
             return app
         }
         return sharedModel.hiddenApps.first(where: { $0.appInfo.relativeBundlePath == bundleId })
+    }
+
+    /// Fallback for guest apps that exit by themselves in LiveProcess: restart this app in
+    /// single-task mode, which is where such apps normally work.
+    @objc static func relaunchSingleTask(bundleId: String, dataUUID: String) {
+        Task { @MainActor in
+            try? await Task.sleep(nanoseconds: 300_000_000)
+            guard let app = lookupAppModel(bundleId: bundleId) else { return }
+            UserDefaults.standard.set(app.appInfo.relativeBundlePath, forKey: "selected")
+            UserDefaults.standard.set(dataUUID, forKey: "selectedContainer")
+            LCSharedUtils.launchToGuestApp(withClassicMode: app.appInfo.defaultClassicMode)
+        }
     }
 }

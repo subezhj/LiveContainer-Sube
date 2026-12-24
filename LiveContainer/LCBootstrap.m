@@ -441,7 +441,8 @@ static NSString* invokeAppMain(NSString *selectedApp, NSString *selectedContaine
     if(dataUUID == nil) {
         return @"Container not found!";
     }
-    
+    setenv("LC_DATA_UUID", dataUUID.UTF8String, 1);
+
     if(isLiveProcess && !isSideStore) {
         lcAppUrlScheme = [lcUserDefaults stringForKey:@"hostUrlScheme"];
         [lcUserDefaults removeObjectForKey:@"hostUrlScheme"];

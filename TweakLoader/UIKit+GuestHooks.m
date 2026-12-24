@@ -3,11 +3,32 @@
 #import "UIKitPrivate.h"
 #import "../LiveContainer/utils.h"
 #import <LocalAuthentication/LocalAuthentication.h>
+#import <CoreFoundation/CoreFoundation.h>
 #import "Localization.h"
 
 UIInterfaceOrientation LCOrientationLock = UIInterfaceOrientationUnknown;
 NSMutableArray<NSString*>* LCSupportedUrlSchemes = nil;
 BOOL launchURLProcessed = NO;
+
+// Guest apps hosted in LiveProcess cannot rotate the host window scene
+// themselves. Hand their orientation request to the host through the shared
+// App Group defaults plus a Darwin notification.
+static void LCForwardOrientationRequest(UIInterfaceOrientationMask mask) {
+    if (!NSUserDefaults.isLiveProcess) return;
+    const char *container = getenv("LC_DATA_UUID");
+    if (!container || !*container) return;
+    NSUserDefaults *shared = NSUserDefaults.lcSharedDefaults;
+    if (!shared) return;
+    [shared setObject:@{
+        @"container": [NSString stringWithUTF8String:container],
+        @"mask": @(mask),
+        @"time": @([[NSDate date] timeIntervalSinceReferenceDate]),
+    } forKey:@"LCMultitaskOrientationRequest"];
+    [shared synchronize];
+    CFNotificationCenterPostNotification(CFNotificationCenterGetDarwinNotifyCenter(),
+                                         CFSTR("com.kdt.livecontainer.orientationRequest"),
+                                         NULL, NULL, YES);
+}
 
 __attribute__((constructor))
 static void UIKitGuestHooksInit() {
@@ -19,6 +40,15 @@ static void UIKitGuestHooksInit() {
     swizzle(UIApplication.class, @selector(setDelegate:), @selector(hook_setDelegate:));
     swizzle(UIScene.class, @selector(scene:didReceiveActions:fromTransitionContext:), @selector(hook_scene:didReceiveActions:fromTransitionContext:));
     swizzle(UIScene.class, @selector(openURL:options:completionHandler:), @selector(hook_openURL:options:completionHandler:));
+    if (@available(iOS 16.0, *)) {
+        swizzle(UIWindowScene.class, @selector(requestGeometryUpdateWithPreferences:errorHandler:),
+                @selector(hook_requestGeometryUpdateWithPreferences:errorHandler:));
+    }
+    Method deviceSetValue = class_getInstanceMethod(UIDevice.class, @selector(hook_setValue:forKey:));
+    if (deviceSetValue) {
+        class_addMethod(UIDevice.class, @selector(setValue:forKey:),
+                        method_getImplementation(deviceSetValue), method_getTypeEncoding(deviceSetValue));
+    }
     NSInteger LCOrientationLockDirection = [NSUserDefaults.guestAppInfo[@"LCOrientationLock"] integerValue];
     if(LCOrientationLockDirection != 0 && [UIDevice.currentDevice userInterfaceIdiom] == UIUserInterfaceIdiomPhone) {
         switch (LCOrientationLockDirection) {
@@ -30,6 +60,11 @@ static void UIKitGuestHooksInit() {
                 break;
             default:
                 break;
+        }
+        if(NSUserDefaults.isLiveProcess && LCOrientationLock != UIInterfaceOrientationUnknown) {
+            LCForwardOrientationRequest(LCOrientationLock == UIInterfaceOrientationLandscapeRight
+                                        ? UIInterfaceOrientationMaskLandscape
+                                        : UIInterfaceOrientationMaskPortrait);
         }
         if(!NSUserDefaults.isLiveProcess && LCOrientationLock != UIInterfaceOrientationUnknown) {
 //            swizzle(UIApplication.class, @selector(_handleDelegateCallbacksWithOptions:isSuspended:restoreState:), @selector(hook__handleDelegateCallbacksWithOptions:isSuspended:restoreState:));
@@ -775,5 +810,40 @@ static LCControlAppURLHandling LCHandleControlAppURL(NSURL *url, NSString** modi
             break;
         }
     }
+}
+@end
+
+@implementation UIDevice(LiveContainerOrientationRequest)
+// Legacy apps (mostly video players) force orientation with
+// -[UIDevice setValue:@(UIInterfaceOrientationLandscapeRight) forKey:@"orientation"].
+- (void)hook_setValue:(id)value forKey:(NSString *)key {
+    if (NSUserDefaults.isLiveProcess && [key isEqualToString:@"orientation"] && [value isKindOfClass:NSNumber.class]) {
+        NSInteger orientation = [value integerValue];
+        if (orientation == UIDeviceOrientationLandscapeLeft || orientation == UIDeviceOrientationLandscapeRight) {
+            LCForwardOrientationRequest(UIInterfaceOrientationMaskLandscape);
+        } else if (orientation == UIDeviceOrientationPortrait) {
+            LCForwardOrientationRequest(UIInterfaceOrientationMaskPortrait);
+        }
+    }
+    [super setValue:value forKey:key];
+}
+@end
+
+@implementation UIWindowScene(LiveContainerOrientationRequest)
+// Modern apps request an interface orientation for their scene (iOS 16+).
+- (void)hook_requestGeometryUpdateWithPreferences:(id)preferences errorHandler:(void (^)(NSError *))errorHandler API_AVAILABLE(ios(16.0)) {
+    if (@available(iOS 16.0, *)) {
+        if (NSUserDefaults.isLiveProcess && [preferences isKindOfClass:UIWindowSceneGeometryPreferencesIOS.class]) {
+            UIInterfaceOrientationMask mask = ((UIWindowSceneGeometryPreferencesIOS *)preferences).interfaceOrientations;
+            BOOL landscape = (mask & UIInterfaceOrientationMaskLandscape) != 0;
+            BOOL portrait = (mask & UIInterfaceOrientationMaskPortrait) != 0;
+            if (landscape && !portrait) {
+                LCForwardOrientationRequest(UIInterfaceOrientationMaskLandscape);
+            } else if (portrait && !landscape) {
+                LCForwardOrientationRequest(UIInterfaceOrientationMaskPortrait);
+            }
+        }
+    }
+    [self hook_requestGeometryUpdateWithPreferences:preferences errorHandler:errorHandler];
 }
 @end

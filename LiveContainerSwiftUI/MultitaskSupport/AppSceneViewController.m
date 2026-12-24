@@ -13,6 +13,18 @@
 #import "LCSharedUtils.h"
 #import "utils.h"
 #import "UIKitPrivate+MultitaskSupport.h"
+#import <CoreFoundation/CoreFoundation.h>
+
+static CFStringRef const LCHostOrientationRequestNotification = CFSTR("com.kdt.livecontainer.orientationRequest");
+
+@interface AppSceneViewController (LCOrientationRequest)
+- (void)handleHostOrientationRequest;
+@end
+
+static void LCHostOrientationRequestCallback(CFNotificationCenterRef center, void *observer, CFNotificationName name, const void *object, CFDictionaryRef userInfo) {
+    AppSceneViewController *vc = (__bridge AppSceneViewController *)observer;
+    [vc handleHostOrientationRequest];
+}
 
 @interface AppSceneViewController()
 @property int resizeDebounceToken;
@@ -20,6 +32,8 @@
 @property CGPoint normalizedOrigin;
 @property bool isNativeWindow;
 @property NSUUID* identifier;
+@property(nonatomic) BOOL orientationObserverInstalled;
+@property(nonatomic) BOOL hostOrientationRequested;
 @end
 
 @interface AppSceneViewController()
@@ -27,6 +41,7 @@
 @property(nonatomic) NSString *sceneID;
 @property(nonatomic) NSExtension* extension;
 @property(nonatomic) bool isAppTerminationCleanUpCalled;
+- (void)handleHostOrientationRequest;
 @end
 
 @implementation AppSceneViewController
@@ -111,6 +126,12 @@
             NSString *version = embedded.infoDictionary[@"CFBundleShortVersionString"] ?: @"—";
             NSString *detail = [NSString stringWithFormat:@"%@\n\nLiveContainer %@ · LiveProcess.appex %@",
                                 error.localizedDescription, LCUtils.getVersionInfo, version];
+            if ([error.localizedDescription containsString:@"App returned from its main function with code 0"]) {
+                BOOL chinese = [NSLocale.preferredLanguages.firstObject hasPrefix:@"zh"];
+                detail = [detail stringByAppendingString:chinese
+                    ? @"\n\n应用启动后自行退出（main 返回 0）。部分应用在后台多任务模式下会出现此情况；可尝试「改用单任务启动」，或确认安装包完整。"
+                    : @"\n\nThis app exited by itself (main returned 0). Some apps do this in background multitasking mode; try “Run as single task” or verify the IPA."];
+            }
             NSMutableDictionary *info = error.userInfo.mutableCopy ?: [NSMutableDictionary dictionary];
             info[NSLocalizedDescriptionKey] = detail;
             error = [NSError errorWithDomain:error.domain code:error.code userInfo:info];
@@ -256,6 +277,62 @@
     self.contentView.layer.position = CGPointMake(0, 0);
     
     [self.view.window.windowScene _registerSettingsDiffActionArray:@[self] forKey:self.sceneID];
+    if (!self.orientationObserverInstalled) {
+        self.orientationObserverInstalled = YES;
+        CFNotificationCenterAddObserver(CFNotificationCenterGetDarwinNotifyCenter(),
+                                        (__bridge const void *)(self),
+                                        LCHostOrientationRequestCallback,
+                                        LCHostOrientationRequestNotification,
+                                        NULL,
+                                        CFNotificationSuspensionBehaviorDeliverImmediately);
+    }
+}
+
+// Guest apps running in LiveProcess cannot rotate the host window scene on
+// their own. TweakLoader forwards their orientation requests (fullscreen
+// video, games, per-app orientation lock) through the shared App Group plus
+// a Darwin notification so this scene can follow.
+- (void)handleHostOrientationRequest {
+    dispatch_async(dispatch_get_main_queue(), ^{
+        NSString *group = LCSharedUtils.appGroupID;
+        if (!group.length || !LCSharedUtils.appGroupPath) return;
+        NSUserDefaults *shared = [[NSUserDefaults alloc] initWithSuiteName:group];
+        NSDictionary *request = [shared dictionaryForKey:@"LCMultitaskOrientationRequest"];
+        if (![request isKindOfClass:NSDictionary.class]) return;
+        NSString *container = request[@"container"];
+        NSNumber *maskValue = request[@"mask"];
+        NSNumber *time = request[@"time"];
+        if (![container isKindOfClass:NSString.class] || ![container isEqualToString:self.dataUUID]) return;
+        if (![maskValue isKindOfClass:NSNumber.class]) return;
+        if ([time isKindOfClass:NSNumber.class] &&
+            fabs(time.doubleValue - NSDate.timeIntervalSinceReferenceDate) > 3.0) return;
+        UIInterfaceOrientationMask mask = (UIInterfaceOrientationMask)maskValue.unsignedIntegerValue;
+        if (mask == 0) return;
+        self.hostOrientationRequested = YES;
+        [self requestHostWindowSceneOrientation:mask];
+    });
+}
+
+- (void)requestHostWindowSceneOrientation:(UIInterfaceOrientationMask)mask {
+    if (@available(iOS 16.0, *)) {
+        UIWindowScene *windowScene = self.view.window.windowScene;
+        if (!windowScene) return;
+        UIInterfaceOrientation current = windowScene.interfaceOrientation;
+        if (mask == UIInterfaceOrientationMaskPortrait && UIInterfaceOrientationIsPortrait(current)) return;
+        if (mask == UIInterfaceOrientationMaskLandscape && UIInterfaceOrientationIsLandscape(current)) return;
+        if (mask == UIInterfaceOrientationMaskAllButUpsideDown) {
+            // Release a forced preference: natural autorotation takes over.
+        }
+        UIWindowSceneGeometryPreferencesIOS *preferences =
+            [[UIWindowSceneGeometryPreferencesIOS alloc] initWithInterfaceOrientations:mask];
+        [windowScene requestGeometryUpdateWithPreferences:preferences errorHandler:^(NSError * _Nonnull error) {
+            NSLog(@"[LC] host orientation update to mask %lu failed: %@", (unsigned long)mask, error);
+        }];
+        // Virtual windows live in the host window; re-seat the dock after rotation.
+        dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(0.4 * NSEC_PER_SEC)), dispatch_get_main_queue(), ^{
+            [MultitaskDockManager.shared refreshDockAfterHostRotation];
+        });
+    }
 }
 
 - (void)terminate {
@@ -337,6 +414,12 @@
         tempSettings = [UIMutableApplicationSceneSettings new];
     }
     updateSettingsBlock(tempSettings);
+    // The legacy path above applies the block to the scene directly. Keep the
+    // hosted scene's settings (orientation, style, safe areas) in sync on
+    // iOS 18+ as well instead of only resizing the hosting view.
+    if (self.presenter.scene) {
+        [self.presenter.scene updateSettings:tempSettings withTransitionContext:nil completion:nil];
+    }
     CGRect frame = tempSettings.frame;
     if(UIInterfaceOrientationIsLandscape(tempSettings.interfaceOrientation)) {
         frame = CGRectMake(frame.origin.x, frame.origin.y, frame.size.height, frame.size.width);
@@ -378,7 +461,20 @@
             [self.presenter invalidate];
         }
         self.presenter = nil;
-        
+
+        if (self.orientationObserverInstalled) {
+            self.orientationObserverInstalled = NO;
+            CFNotificationCenterRemoveObserver(CFNotificationCenterGetDarwinNotifyCenter(),
+                                               (__bridge const void *)(self),
+                                               LCHostOrientationRequestNotification,
+                                               NULL);
+        }
+        if (self.hostOrientationRequested && !self.isNativeWindow) {
+            self.hostOrientationRequested = NO;
+            // Virtual windows share the host scene: release its forced orientation.
+            [self requestHostWindowSceneOrientation:UIInterfaceOrientationMaskAllButUpsideDown];
+        }
+
         [self.delegate appSceneVCAppDidExit:self];
         [MultitaskManager unregisterMultitaskContainerWithContainer:self.dataUUID];
     });
