@@ -13,14 +13,22 @@ import CoreMotion
 
 // MARK: - App Info Provider
 private enum AppInfoProvider {
-    // Prefer the container identity. Two installed apps can have the same display name.
-    static func find(_ name: String, uuid: String) -> LCAppInfo? {
+    // Fast, main-thread-safe lookup (in-memory model only).
+    static func findInMemory(_ name: String, uuid: String) -> LCAppInfo? {
         let model = DataManager.shared.model
         let installed = model.apps + model.hiddenApps
+        // Prefer the container identity. Two installed apps can have the same display name.
         if let match = installed.first(where: { $0.appInfo.containers.contains { $0.folderName == uuid } }) {
             return match.appInfo
         }
+        if let match = installed.first(where: { $0.appInfo.displayName() == name }) {
+            return match.appInfo
+        }
+        return nil
+    }
 
+    // Disk fallback. Safe to call off the main thread: it never touches DataManager.
+    static func findOnDisk(_ name: String, uuid: String) -> LCAppInfo? {
         let fm = FileManager.default
         let group = LCSharedUtils.appGroupPath()
         let documents = fm.urls(for: .documentDirectory, in: .userDomainMask).first
@@ -32,9 +40,6 @@ private enum AppInfoProvider {
             if let path = NSDictionary(contentsOf: url)?["bundlePath"] as? String,
                let info = LCAppInfo(bundlePath: path) { return info }
         }
-        if let match = installed.first(where: { $0.appInfo.displayName() == name }) {
-            return match.appInfo
-        }
         for root in [group?.appendingPathComponent("LiveContainer"), documents].compactMap({ $0 }) {
             let dir = root.appendingPathComponent("Applications")
             guard let urls = try? fm.contentsOfDirectory(at: dir, includingPropertiesForKeys: nil) else { continue }
@@ -43,6 +48,11 @@ private enum AppInfoProvider {
             }
         }
         return nil
+    }
+
+    // Prefer the container identity. Two installed apps can have the same display name.
+    static func find(_ name: String, uuid: String) -> LCAppInfo? {
+        findInMemory(name, uuid: uuid) ?? findOnDisk(name, uuid: uuid)
     }
 }
 
@@ -53,7 +63,7 @@ private enum AppInfoProvider {
     @objc let appUUID: String
     let appInfo: LCAppInfo?
     let view: UIView?
-    
+
     @objc init(appName: String, appUUID: String, appInfo: LCAppInfo? = nil, view: UIView?) {
         self.appName = appName
         self.appUUID = appUUID
@@ -64,21 +74,25 @@ private enum AppInfoProvider {
     // One request per running app and appearance, shared by prefetch, dock and switcher.
     // Keep UI state on the main queue. Releasing the running app releases its icons.
     private var icons: [Bool: UIImage] = [:]
+    private var attempted: Set<Bool> = []
     private var pending: [Bool: [(UIImage?) -> Void]] = [:]
 
     func loadIcon(dark: Bool, completion: @escaping (UIImage?) -> Void = { _ in }) {
         if let icon = icons[dark] { completion(icon); return }
+        if attempted.contains(dark) { completion(nil); return }
         if pending[dark] != nil { pending[dark]?.append(completion); return }
-        guard let info = appInfo ?? AppInfoProvider.find(appName, uuid: appUUID) else {
-            completion(nil)
-            return
-        }
+        let known = appInfo ?? AppInfoProvider.findInMemory(appName, uuid: appUUID)
+        let name = appName
+        let uuid = appUUID
         pending[dark] = [completion]
+        // Disk lookup and icon decoding both stay off the main thread.
         DispatchQueue.global(qos: .userInitiated).async { [weak self] in
-            let icon = info.iconIsDarkIcon(dark)
+            let info = known ?? AppInfoProvider.findOnDisk(name, uuid: uuid)
+            let icon = info?.iconIsDarkIcon(dark)
             DispatchQueue.main.async { [weak self] in
                 guard let self else { return }
-                self.icons[dark] = icon
+                self.attempted.insert(dark)
+                if let icon { self.icons[dark] = icon }
                 self.pending.removeValue(forKey: dark)?.forEach { $0(icon) }
             }
         }
@@ -203,7 +217,7 @@ private enum AppInfoProvider {
         static let slideSpringVelocity: CGFloat = 0.3
     }
     
-    private struct DockPreferences {
+    private struct DockPreferences: Equatable {
         let width, ratio, gap: CGFloat
 
         init() {
@@ -326,8 +340,14 @@ private enum AppInfoProvider {
     
     @objc private func userDefaultsDidChange() {
         DispatchQueue.main.async {
-            self.dockPreferences = DockPreferences()
-            self.settingsChanged.toggle()
+            // App Group defaults carry many unrelated keys; only re-layout and
+            // re-render the dock when a dock preference actually changed.
+            let preferences = DockPreferences()
+            let preferencesChanged = preferences != self.dockPreferences
+            if preferencesChanged {
+                self.dockPreferences = preferences
+                self.settingsChanged.toggle()
+            }
             // The shake switch lands on the listener at
             // once: on starts listening, off stops it.
             self.syncShakeListening()
@@ -340,7 +360,7 @@ private enum AppInfoProvider {
             // The side-swipe switch lands on the live
             // handle at once, like the grip color.
             self.hiddenHandle?.sideSwipeEnabled = self.sideSwipeQuickSwitchEnabled
-            if self.isVisible {
+            if self.isVisible && preferencesChanged {
                 self.updateDockFrame()
             }
         }
@@ -410,7 +430,9 @@ private enum AppInfoProvider {
         guard let screenBounds = keyWindow?.bounds else { return }
         let isOnRightSide = (currentFrame.midX > screenBounds.width / 2) || (currentFrame.isEmpty)
 
-        applyNewFrame(newFrame, for: hostingController, animated: animated)
+        if !newFrame.equalTo(currentFrame) || slideSpringActive {
+            applyNewFrame(newFrame, for: hostingController, animated: animated)
+        }
         updateStatusBarFix()
         syncTapOutsideScrim()
         syncHiddenHandle(dockFrame: newFrame, isOnRightSide: isOnRightSide)
@@ -2051,7 +2073,7 @@ private enum AppInfoProvider {
             // Test and mutate on the same queue, including rapid close/reopen.
             let index = self.apps.firstIndex { $0.appUUID == uuid }
             if let index, view == nil || self.apps[index].view === view { return }
-            let resolved = info ?? name.flatMap { AppInfoProvider.find($0, uuid: uuid) }
+            let resolved = info ?? name.flatMap { AppInfoProvider.findInMemory($0, uuid: uuid) }
             let app = DockAppModel(appName: resolved?.displayName() ?? name ?? "Unknown App",
                                    appUUID: uuid, appInfo: resolved, view: view)
             if let index { self.apps[index] = app } else { self.apps.append(app) }

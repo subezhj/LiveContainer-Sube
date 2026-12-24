@@ -49,6 +49,18 @@ final class Benchmark: UIResponder, UIApplicationDelegate {
             precondition(tiles.allSatisfy { $0.superview?.alpha == 0 })
             new.layoutItems(position: position)
             precondition(tiles.allSatisfy { $0.superview?.alpha == 1 })
+            // Steady-state scroll cost: the shipping switcher's per-frame layout.
+            let span = Double(max(count - 1, 1))
+            let frames = 600
+            let layoutStart = CACurrentMediaTime()
+            for frameIndex in 0..<frames {
+                autoreleasepool {
+                    new.layoutItems(position: Double(frameIndex) / Double(frames) * span)
+                }
+            }
+            let layoutMs = (CACurrentMediaTime() - layoutStart) * 1e3 / Double(frames)
+            results += String(format: "%d icons, layoutItems %.4f ms/frame\n", count, layoutMs)
+            new.layoutItems(position: position)
             new.items = []
             new.layoutItems(position: 0)
             new.setIcon(nil, at: 0)
