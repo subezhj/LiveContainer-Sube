@@ -4,14 +4,24 @@ on:
     branches: [personal/sube-lc]
     paths-ignore: ['Tests/Dock/**', '.github/workflows/dock-benchmark.yml', '.gitattributes', '.github/workflows/personal.yml']
   workflow_dispatch:
+    inputs:
+      runner:
+        description: Runner pool (default follows the commit message)
+        type: choice
+        default: xcode-27
+        options:
+          - xcode-27
+          - macos-15-intel
+          - macos-26
+          - macos-15
 
 permissions:
   contents: read
 
 jobs:
   build:
-    # A compatibility build can use the older runner pool when Xcode 27 is queued.
-    runs-on: ${{ contains(github.event.head_commit.message, '[xcode26]') && 'macos-15-intel' || 'xcode-27' }}
+    # A compatibility build can use another runner pool when one is queued.
+    runs-on: ${{ inputs.runner || (contains(github.event.head_commit.message, '[xcode26]') && 'macos-15-intel' || 'xcode-27') }}
     timeout-minutes: 45
     steps:
       - uses: actions/checkout@v4
@@ -20,7 +30,7 @@ jobs:
           persist-credentials: false
       - name: Archive and package standalone app
         env:
-          DEVELOPER_DIR: ${{ contains(github.event.head_commit.message, '[xcode26]') && '/Applications/Xcode_26.3.app/Contents/Developer' || '/Applications/Xcode_27.2.app/Contents/Developer' }}
+          DEVELOPER_DIR: ${{ (inputs.runner == 'macos-26') && '/Applications/Xcode_26.6.app/Contents/Developer' || ((inputs.runner == 'macos-15-intel' || inputs.runner == 'macos-15' || contains(github.event.head_commit.message, '[xcode26]')) && '/Applications/Xcode_26.3.app/Contents/Developer' || '/Applications/Xcode_27.2.app/Contents/Developer') }}
         run: bash .github/build_personal.sh
       - uses: actions/upload-artifact@v4
         with:
