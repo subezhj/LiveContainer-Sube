@@ -1158,8 +1158,8 @@ static const CGFloat LCResizeHandleSize = 44;
         CGRect oldMaxFrame = self.lastWindowedMaxFrame;
         CGSize size = CGSizeMake(MIN(oldFrame.size.height, maxFrame.size.width),
                                  MIN(oldFrame.size.width, maxFrame.size.height));
-        CGFloat nx = oldMaxFrame.size.width > 0 ? (oldFrame.midX - oldMaxFrame.origin.x) / oldMaxFrame.size.width : 0.5;
-        CGFloat ny = oldMaxFrame.size.height > 0 ? (oldFrame.midY - oldMaxFrame.origin.y) / oldMaxFrame.size.height : 0.5;
+        CGFloat nx = oldMaxFrame.size.width > 0 ? (CGRectGetMidX(oldFrame) - oldMaxFrame.origin.x) / oldMaxFrame.size.width : 0.5;
+        CGFloat ny = oldMaxFrame.size.height > 0 ? (CGRectGetMidY(oldFrame) - oldMaxFrame.origin.y) / oldMaxFrame.size.height : 0.5;
         nx = MIN(MAX(nx, 0), 1);
         ny = MIN(MAX(ny, 0), 1);
         CGPoint center = CGPointMake(maxFrame.origin.x + nx * maxFrame.size.width,
