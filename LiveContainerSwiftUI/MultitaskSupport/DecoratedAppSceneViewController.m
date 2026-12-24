@@ -451,12 +451,12 @@ static const CGFloat LCResizeHandleSize = 44;
     self.barRevealHandle = revealHandle;
     self.revealTopConstraint = [revealHandle.topAnchor constraintEqualToAnchor:self.view.topAnchor constant:4];
     self.revealBottomConstraint = [revealHandle.bottomAnchor constraintEqualToAnchor:self.view.bottomAnchor constant:-4];
+    [self.view addSubview:revealHandle];
     [NSLayoutConstraint activateConstraints:@[
         [revealHandle.centerXAnchor constraintEqualToAnchor:self.view.centerXAnchor],
         [revealHandle.widthAnchor constraintEqualToConstant:46],
         [revealHandle.heightAnchor constraintEqualToConstant:14],
     ]];
-    [self.view addSubview:revealHandle];
     
     self.windowSurface.layer.borderWidth = _isMaximized ? 0.0 : 0.5;
     self.windowSurface.layer.borderColor = [UIColor colorWithWhite:0.5 alpha:0.26].CGColor;
