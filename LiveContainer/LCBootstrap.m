@@ -441,6 +441,7 @@ static NSString* invokeAppMain(NSString *selectedApp, NSString *selectedContaine
     if(dataUUID == nil) {
         return @"Container not found!";
     }
+    // Guest orientation requests identify their window through this container id.
     setenv("LC_DATA_UUID", dataUUID.UTF8String, 1);
 
     if(isLiveProcess && !isSideStore) {
