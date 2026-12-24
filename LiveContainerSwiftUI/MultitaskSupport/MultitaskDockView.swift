@@ -49,11 +49,6 @@ private enum AppInfoProvider {
         }
         return nil
     }
-
-    // Prefer the container identity. Two installed apps can have the same display name.
-    static func find(_ name: String, uuid: String) -> LCAppInfo? {
-        findInMemory(name, uuid: uuid) ?? findOnDisk(name, uuid: uuid)
-    }
 }
 
 // MARK: - App Model for Dock

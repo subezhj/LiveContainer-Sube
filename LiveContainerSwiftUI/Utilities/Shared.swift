@@ -396,3 +396,27 @@ enum BatchMoveError: LocalizedError {
     }
 
 }
+
+// Official iOS 26 Liquid Glass card for the centered popups, with a material
+// fallback on earlier systems (or when the system glass capability is off).
+private struct LCLiquidGlassCardModifier: ViewModifier {
+    var cornerRadius: CGFloat
+
+    @ViewBuilder
+    func body(content: Content) -> some View {
+        let shape = RoundedRectangle(cornerRadius: cornerRadius, style: .continuous)
+        if #available(iOS 26.0, *), SharedModel.isLiquidGlassEnabled {
+            content.glassEffect(.regular, in: shape)
+        } else {
+            content
+                .background(shape.fill(Color(uiColor: .systemBackground)))
+                .shadow(color: Color.black.opacity(0.25), radius: 24, y: 8)
+        }
+    }
+}
+
+extension View {
+    func lcGlassCard(cornerRadius: CGFloat = 28) -> some View {
+        modifier(LCLiquidGlassCardModifier(cornerRadius: cornerRadius))
+    }
+}

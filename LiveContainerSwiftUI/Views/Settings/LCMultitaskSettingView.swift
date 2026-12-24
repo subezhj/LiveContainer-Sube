@@ -346,11 +346,7 @@ private struct LCBreathingLightColorCard: View {
             }
         }
         .padding(20)
-        .background(
-            RoundedRectangle(cornerRadius: 20)
-                .fill(Color(uiColor: .systemBackground))
-        )
-        .shadow(color: Color.black.opacity(0.25), radius: 24, y: 8)
+        .lcGlassCard(cornerRadius: 32)
     }
 
     private func swatch(_ preset: LCBreathingLightColor) -> some View {
