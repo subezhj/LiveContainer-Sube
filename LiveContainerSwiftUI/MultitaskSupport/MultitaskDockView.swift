@@ -237,24 +237,26 @@ private enum AppInfoProvider {
     private var dockLayout: DockLayout {
         let prefs = dockPreferences
         let count = CGFloat(apps.count)
-        let tiles = count + 1
+        // Running apps plus the Home tile and the rotate tile.
+        let tiles = count + 2
+        let gaps = tiles - 1
         let availableHeight = safeAreaHeight - 2 * Constants.adaptiveWidthVerticalMargin
         let budget = availableHeight * Constants.maxHeightRatioOfAvailableArea - Constants.dockVerticalPadding
         let slope = 1 - (1 - prefs.ratio * prefs.ratio).squareRoot()
-        let free = budget - count * prefs.gap
+        let free = budget - gaps * prefs.gap
         let flatLimit = (free - 18) / (tiles * prefs.ratio)
         let roundLimit = (free - 10) / (tiles * prefs.ratio + slope)
         let limit = count == 0 ? prefs.width : min(flatLimit, roundLimit)
         let width = max(Constants.minAdaptiveDockWidth, min(prefs.width, limit))
-        let content = tiles * width * prefs.ratio + count * prefs.gap
+        let content = tiles * width * prefs.ratio + gaps * prefs.gap
         let available = budget - max(18, 10 + width * slope)
         let scale = limit < width ? max(0, min(1, available / content)) : 1
         let icon = max(Constants.minAdaptiveIconSize, width * prefs.ratio * scale)
         let end = max(9, 5 + (width - (width * width - icon * icon).squareRoot()) / 2)
         let remaining = budget - tiles * icon - 2 * end
-        let gap = count > 0 ? min(prefs.gap * scale, max(0, remaining / count)) : prefs.gap
+        let gap = gaps > 0 ? min(prefs.gap * scale, max(0, remaining / gaps)) : prefs.gap
         // Spend spare vertical padding before clipping minimum-size tiles.
-        let stack = tiles * icon + count * gap + 2 * end
+        let stack = tiles * icon + gaps * gap + 2 * end
         let height = max(stack + 8, min(stack, budget) + Constants.dockVerticalPadding)
         return DockLayout(width: width, icon: icon, gap: gap, end: end, height: height)
     }
@@ -331,6 +333,21 @@ private enum AppInfoProvider {
                 self.updateDockFrame(animated: true)
             }
         }
+    }
+
+    /// Dock-side rotation toggle: works without opening the window bar, and is
+    /// aimed at the app currently in front (virtual windows share the host scene).
+    @objc public func toggleHostOrientation() {
+        DispatchQueue.main.async {
+            AppSceneViewController.toggleHostOrientation(owner: self.frontAppUUID)
+            if self.isVisible {
+                self.updateDockFrame(animated: true)
+            }
+        }
+    }
+
+    @objc public func isFrontApp(_ appUUID: String) -> Bool {
+        frontAppUUID == appUUID
     }
     
     @objc private func userDefaultsDidChange() {
@@ -2197,6 +2214,9 @@ private enum AppInfoProvider {
                 appRecencyOrder.insert(frontUUID, at: 0)
             }
             frontAppUUID = frontUUID
+            // Leaving the app that forced landscape returns the shared host
+            // scene (and every other virtual window) to portrait.
+            AppSceneViewController.restorePortraitIfNeeded(frontApp: frontUUID)
         }
         if hide != statusBarFixApplied,
            LCStatusBarManager.lc_setOverridingStatusBarHidden(hide) {
@@ -2695,13 +2715,12 @@ public struct MultitaskDockSwiftView: View {
         }
     }
 
-    /// The stack's layout height fully expanded: one
-    /// icon per app plus the Home tile, a gap between
-    /// each pair.
+    /// The stack's layout height fully expanded: one icon per app plus the
+    /// Home tile and the rotate tile, a gap between each pair.
     private var stackFullHeight: CGFloat {
-        let slots = CGFloat(dockManager.apps.count + 1)
+        let slots = CGFloat(dockManager.apps.count + 2)
         let icons = slots * dockManager.adaptiveIconSize
-        let gaps = CGFloat(dockManager.apps.count) * dockManager.dockContentSpacing
+        let gaps = CGFloat(dockManager.apps.count + 1) * dockManager.dockContentSpacing
         return icons + gaps
     }
 
@@ -2728,7 +2747,7 @@ public struct MultitaskDockSwiftView: View {
                         .opacity(popShown || iconPopMode == 2 ? 1 : 0)
                         .scaleEffect(popShown || iconPopMode == 2 ? 1 : 0.6)
                         .offset(x: popShown || iconPopMode == 2 ? 0 : popHiddenOffsetX)
-                        .animation(popAnimation(forSlot: pair.offset, total: dockManager.apps.count + 1), value: popShown)
+                        .animation(popAnimation(forSlot: pair.offset, total: dockManager.apps.count + 2), value: popShown)
                 }
 
                 // Home button (Ann 2026-11-23, replacing
@@ -2763,7 +2782,19 @@ public struct MultitaskDockSwiftView: View {
                     .opacity(popShown || iconPopMode == 2 ? 1 : 0)
                     .scaleEffect(popShown || iconPopMode == 2 ? 1 : 0.6)
                     .offset(x: popShown || iconPopMode == 2 ? 0 : popHiddenOffsetX)
-                    .animation(popAnimation(forSlot: dockManager.apps.count, total: dockManager.apps.count + 1), value: popShown)
+                    .animation(popAnimation(forSlot: dockManager.apps.count, total: dockManager.apps.count + 2), value: popShown)
+
+                // Rotate the front app between portrait and landscape without
+                // opening the window bar.
+                RotateButtonView()
+                    .onTapGesture {
+                        UIImpactFeedbackGenerator(style: .light).impactOccurred()
+                        dockManager.toggleHostOrientation()
+                    }
+                    .opacity(popShown || iconPopMode == 2 ? 1 : 0)
+                    .scaleEffect(popShown || iconPopMode == 2 ? 1 : 0.6)
+                    .offset(x: popShown || iconPopMode == 2 ? 0 : popHiddenOffsetX)
+                    .animation(popAnimation(forSlot: dockManager.apps.count + 1, total: dockManager.apps.count + 2), value: popShown)
             }
             // The stack always lays out at its full
             // height: the dock is formed at every moment
@@ -2902,6 +2933,31 @@ struct HomeButtonView: View {
                 .font(.system(size: dockManager.adaptiveIconSize * 0.5, weight: .semibold))
         }
         .frame(width: dockManager.adaptiveIconSize, height: dockManager.adaptiveIconSize)
+        .animation(.spring(response: MultitaskDockManager.Constants.longAnimationDuration, dampingFraction: MultitaskDockManager.Constants.standardSpringDamping), value: dockManager.adaptiveIconSize)
+    }
+}
+
+// MARK: - Rotate Button View
+@available(iOS 16.0, *)
+struct RotateButtonView: View {
+    @EnvironmentObject var dockManager: MultitaskDockManager
+
+    var body: some View {
+        ZStack {
+            RoundedRectangle(cornerRadius: dockManager.adaptiveIconSize * 0.2667)
+                .fill(Color.primary.opacity(0.08))
+                .overlay(
+                    RoundedRectangle(cornerRadius: dockManager.adaptiveIconSize * 0.2667)
+                        .stroke(Color.primary.opacity(0.06), lineWidth: 1)
+                )
+            Image(systemName: "rotate.right")
+                .foregroundColor(.primary)
+                .font(.system(size: dockManager.adaptiveIconSize * 0.46, weight: .semibold))
+        }
+        .frame(width: dockManager.adaptiveIconSize, height: dockManager.adaptiveIconSize)
+        .accessibilityElement()
+        .accessibilityLabel("旋转屏幕")
+        .accessibilityAddTraits(.isButton)
         .animation(.spring(response: MultitaskDockManager.Constants.longAnimationDuration, dampingFraction: MultitaskDockManager.Constants.standardSpringDamping), value: dockManager.adaptiveIconSize)
     }
 }

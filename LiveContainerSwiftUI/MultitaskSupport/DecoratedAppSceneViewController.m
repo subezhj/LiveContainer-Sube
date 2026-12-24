@@ -33,6 +33,8 @@ static const CGFloat LCResizeHandleSize = 44;
 @property(nonatomic, strong) NSLayoutConstraint *revealTopConstraint;
 @property(nonatomic, strong) NSLayoutConstraint *revealBottomConstraint;
 @property(nonatomic, strong) UILabel *moreScaleLabel;
+@property(nonatomic) UIInterfaceOrientation lastWindowOrientation;
+@property(nonatomic) CGRect lastWindowedMaxFrame;
 - (UIButton *)windowButton:(NSString *)symbol label:(NSString *)label action:(SEL)action;
 - (void)updateZoomButton;
 - (NSArray<UIMenuElement *> *)windowMenuElements;
@@ -42,6 +44,8 @@ static const CGFloat LCResizeHandleSize = 44;
 - (void)showMorePanel;
 - (void)dismissMorePanel;
 - (void)updateScaleLabel;
+- (void)toggleWindowOrientation;
+- (void)toggleOrientationFromPanel;
 @end
 
 @implementation DecoratedAppSceneViewController
@@ -85,8 +89,9 @@ static const CGFloat LCResizeHandleSize = 44;
     UIButton *minimize = [self windowButton:@"minus" label:@"最小化" action:@selector(minimizeWindow)];
     self.maximizeButton = [self windowButton:@"arrow.up.left.and.arrow.down.right" label:@"最大化" action:@selector(maximizeWindow)];
     [self updateZoomButton];
+    UIButton *rotateButton = [self windowButton:@"rotate.right" label:@"旋转屏幕" action:@selector(toggleWindowOrientation)];
     UIButton *menuButton = [self windowButton:@"ellipsis" label:@"更多操作" action:@selector(showMorePanel)];
-    // The glass is inset vertically, leaving all four touch targets at 36 x 36.
+    // The glass is inset vertically, leaving all five touch targets at 36 x 36.
     UIVisualEffectView *glass = [[UIVisualEffectView alloc] initWithEffect:
         [UIBlurEffect effectWithStyle:UIBlurEffectStyleSystemMaterial]];
     glass.userInteractionEnabled = NO;
@@ -98,7 +103,7 @@ static const CGFloat LCResizeHandleSize = 44;
     lightsView.layer.shadowOpacity = 0.16;
     lightsView.layer.shadowRadius = 6;
     lightsView.layer.shadowOffset = CGSizeMake(0, 2);
-    UIStackView *controls = [[UIStackView alloc] initWithArrangedSubviews:@[close, minimize, self.maximizeButton, menuButton]];
+    UIStackView *controls = [[UIStackView alloc] initWithArrangedSubviews:@[close, minimize, self.maximizeButton, rotateButton, menuButton]];
     controls.distribution = UIStackViewDistributionFillEqually;
     for (UIView *item in @[glass, controls]) {
         item.translatesAutoresizingMaskIntoConstraints = NO;
@@ -107,7 +112,7 @@ static const CGFloat LCResizeHandleSize = 44;
     [NSLayoutConstraint activateConstraints:@[
         [glass.centerXAnchor constraintEqualToAnchor:lightsView.centerXAnchor],
         [glass.centerYAnchor constraintEqualToAnchor:lightsView.centerYAnchor],
-        [glass.widthAnchor constraintEqualToConstant:144],
+        [glass.widthAnchor constraintEqualToConstant:180],
         [glass.heightAnchor constraintEqualToConstant:32],
         [controls.leadingAnchor constraintEqualToAnchor:lightsView.leadingAnchor],
         [controls.trailingAnchor constraintEqualToAnchor:lightsView.trailingAnchor],
@@ -120,7 +125,7 @@ static const CGFloat LCResizeHandleSize = 44;
     [NSLayoutConstraint activateConstraints:@[
         [lightsView.centerXAnchor constraintEqualToAnchor:self.navigationBar.centerXAnchor],
         [lightsView.centerYAnchor constraintEqualToAnchor:self.navigationBar.centerYAnchor],
-        [lightsView.widthAnchor constraintEqualToConstant:144],
+        [lightsView.widthAnchor constraintEqualToConstant:180],
         [lightsView.heightAnchor constraintEqualToConstant:36],
     ]];
     if ([self shouldHideWindowBar]) {
@@ -211,7 +216,7 @@ static const CGFloat LCResizeHandleSize = 44;
     [self scheduleBarAutoHide];
     UIViewController *panel = [[UIViewController alloc] initWithNibName:nil bundle:nil];
     panel.modalPresentationStyle = UIModalPresentationPopover;
-    panel.preferredContentSize = CGSizeMake(236, 184);
+    panel.preferredContentSize = CGSizeMake(236, 224);
     UIStackView *stack = [[UIStackView alloc] init];
     stack.axis = UILayoutConstraintAxisVertical;
     stack.spacing = 6;
@@ -231,6 +236,10 @@ static const CGFloat LCResizeHandleSize = 44;
     [stack addArrangedSubview:pidLabel];
 
     [stack addArrangedSubview:[self panelButtonWithTitle:@"复制 PID" symbol:@"doc.on.doc" action:@selector(copyPIDFromPanel)]];
+    BOOL isLandscape = UIInterfaceOrientationIsLandscape(self.view.window.windowScene.interfaceOrientation);
+    [stack addArrangedSubview:[self panelButtonWithTitle:isLandscape ? @"切换为竖屏" : @"切换为横屏"
+                                                  symbol:@"rotate.right"
+                                                  action:@selector(toggleOrientationFromPanel)]];
     BOOL inPiP = [PiPManager.shared isPiPWithVC:self.appSceneVC];
     [stack addArrangedSubview:[self panelButtonWithTitle:inPiP ? @"退出画中画" : @"画中画"
                                                   symbol:@"pip.enter"
@@ -273,6 +282,21 @@ static const CGFloat LCResizeHandleSize = 44;
     [self dismissMorePanel];
 }
 
+- (void)toggleWindowOrientation {
+    [self scheduleBarAutoHide];
+    UIWindowScene *scene = self.view.window.windowScene;
+    if (!scene) return;
+    BOOL isLandscape = UIInterfaceOrientationIsLandscape(scene.interfaceOrientation);
+    UIInterfaceOrientationMask target = isLandscape ? UIInterfaceOrientationMaskPortrait : UIInterfaceOrientationMaskLandscape;
+    [self.appSceneVC applyHostOrientation:target owner:isLandscape ? nil : self.dataUUID];
+    [[[UIImpactFeedbackGenerator alloc] initWithStyle:UIImpactFeedbackStyleLight] impactOccurred];
+}
+
+- (void)toggleOrientationFromPanel {
+    [self dismissMorePanel];
+    [self toggleWindowOrientation];
+}
+
 - (void)togglePiPFromPanel {
     if ([PiPManager.shared isPiPWithVC:self.appSceneVC]) {
         [PiPManager.shared stopPiP];
@@ -303,6 +327,9 @@ static const CGFloat LCResizeHandleSize = 44;
         pidHeader,
         [UIAction actionWithTitle:@"lc.multitask.copyPid".loc image:[UIImage systemImageNamed:@"doc.on.doc"] identifier:nil handler:^(UIAction * _Nonnull action) {
             UIPasteboard.generalPasteboard.string = @(self.appSceneVC.pid).stringValue;
+        }],
+        [UIAction actionWithTitle:@"旋转屏幕" image:[UIImage systemImageNamed:@"rotate.right"] identifier:nil handler:^(UIAction * _Nonnull action) {
+            [self toggleWindowOrientation];
         }],
         [UIAction actionWithTitle:@"lc.multitask.enablePip".loc image:[UIImage systemImageNamed:@"pip.enter"] identifier:nil handler:^(UIAction * _Nonnull action) {
             if ([PiPManager.shared isPiPWithVC:self.appSceneVC]) {
@@ -1093,7 +1120,8 @@ static const CGFloat LCResizeHandleSize = 44;
     // scale peripheryInsets to match the scale ratio
     settings.peripheryInsets = UIEdgeInsetsMake(settings.peripheryInsets.top/_scaleRatio, settings.peripheryInsets.left/_scaleRatio, settings.peripheryInsets.bottom/_scaleRatio, settings.peripheryInsets.right/_scaleRatio);
     if(UIDevice.currentDevice.userInterfaceIdiom != UIUserInterfaceIdiomPad) {
-        UIInterfaceOrientation currentOrientation = UIApp.statusBarOrientation;
+        UIInterfaceOrientation currentOrientation = settings.interfaceOrientation;
+        if (currentOrientation == UIInterfaceOrientationUnknown) currentOrientation = UIApp.statusBarOrientation;
         if(UIInterfaceOrientationIsLandscape(currentOrientation)) {
             safeAreaInsets.top = 0;
         }
@@ -1110,14 +1138,41 @@ static const CGFloat LCResizeHandleSize = 44;
 - (void)updateMaximizedFrameWithSettings:(UIMutableApplicationSceneSettings *)settings {
     CGRect maxFrame = UIEdgeInsetsInsetRect(self.view.window.frame, [self updateMaximizedSafeAreaWithSettings:settings]);
     self.view.frame = maxFrame;
+    self.lastWindowOrientation = settings.interfaceOrientation;
+    self.lastWindowedMaxFrame = maxFrame;
 }
 
 - (void)updateWindowedFrameWithSettings:(UIMutableApplicationSceneSettings *)settings {
+    UIInterfaceOrientation orientation = settings.interfaceOrientation;
     UIEdgeInsets safeAreaInsets = self.view.window.safeAreaInsets;
     CGRect maxFrame = UIEdgeInsetsInsetRect(self.view.window.frame, safeAreaInsets);
     settings.peripheryInsets = UIEdgeInsetsZero;
     settings.safeAreaInsetsPortrait = UIEdgeInsetsZero;
-    
+    // On a host rotation, rotate the window shape with the screen (swap its
+    // sides) instead of leaving a tall portrait-shaped window in landscape.
+    if (self.lastWindowOrientation != UIInterfaceOrientationUnknown &&
+        orientation != UIInterfaceOrientationUnknown &&
+        orientation != self.lastWindowOrientation &&
+        !CGRectIsEmpty(self.lastWindowedMaxFrame)) {
+        CGRect oldFrame = self.view.frame;
+        CGRect oldMaxFrame = self.lastWindowedMaxFrame;
+        CGSize size = CGSizeMake(MIN(oldFrame.size.height, maxFrame.size.width),
+                                 MIN(oldFrame.size.width, maxFrame.size.height));
+        CGFloat nx = oldMaxFrame.size.width > 0 ? (oldFrame.midX - oldMaxFrame.origin.x) / oldMaxFrame.size.width : 0.5;
+        CGFloat ny = oldMaxFrame.size.height > 0 ? (oldFrame.midY - oldMaxFrame.origin.y) / oldMaxFrame.size.height : 0.5;
+        nx = MIN(MAX(nx, 0), 1);
+        ny = MIN(MAX(ny, 0), 1);
+        CGPoint center = CGPointMake(maxFrame.origin.x + nx * maxFrame.size.width,
+                                     maxFrame.origin.y + ny * maxFrame.size.height);
+        CGRect frame = CGRectMake(center.x - size.width / 2, center.y - size.height / 2, size.width, size.height);
+        frame.origin.x = MIN(MAX(frame.origin.x, maxFrame.origin.x), CGRectGetMaxX(maxFrame) - frame.size.width);
+        frame.origin.y = MIN(MAX(frame.origin.y, maxFrame.origin.y), CGRectGetMaxY(maxFrame) - frame.size.height);
+        self.view.frame = frame;
+        self.lastWindowOrientation = orientation;
+        self.lastWindowedMaxFrame = maxFrame;
+        [self updateOriginalFrame];
+        return;
+    }
     CGRect newFrame = CGRectMake(self.originalFrame.origin.x * maxFrame.size.width, self.originalFrame.origin.y * maxFrame.size.height, self.originalFrame.size.width, self.originalFrame.size.height);
     CGPoint center = self.view.center;
     CGRect frame = CGRectZero;
@@ -1129,6 +1184,8 @@ static const CGFloat LCResizeHandleSize = 44;
     [UIView animateWithDuration:0.3 animations:^{
         self.view.frame = frame;
     }];
+    self.lastWindowOrientation = orientation;
+    self.lastWindowedMaxFrame = maxFrame;
 }
 
 - (void)updateOriginalFrame {

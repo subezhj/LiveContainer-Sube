@@ -17,6 +17,26 @@
 
 static CFStringRef const LCHostOrientationRequestNotification = CFSTR("com.kdt.livecontainer.orientationRequest");
 
+// Owner of a host-wide landscape orientation (virtual windows share one
+// host window scene). Cleared whenever the front app changes or that owner
+// closes, so other apps and LC home always fall back to portrait.
+static NSString *LCHostLandscapeOwner = nil;
+
+static UIWindowScene *LCActiveHostWindowScene(void) {
+    UIWindowScene *fallback = nil;
+    for (UIScene *scene in UIApplication.sharedApplication.connectedScenes) {
+        if (![scene isKindOfClass:UIWindowScene.class]) continue;
+        UIWindowScene *windowScene = (UIWindowScene *)scene;
+        for (UIWindow *window in windowScene.windows) {
+            if (window.isKeyWindow) return windowScene;
+        }
+        if (!fallback || windowScene.activationState == UISceneActivationStateForegroundActive) {
+            fallback = windowScene;
+        }
+    }
+    return fallback;
+}
+
 @interface AppSceneViewController (LCOrientationRequest)
 - (void)handleHostOrientationRequest;
 @end
@@ -33,7 +53,6 @@ static void LCHostOrientationRequestCallback(CFNotificationCenterRef center, voi
 @property bool isNativeWindow;
 @property NSUUID* identifier;
 @property(nonatomic) BOOL orientationObserverInstalled;
-@property(nonatomic) BOOL hostOrientationRequested;
 @end
 
 @interface AppSceneViewController()
@@ -308,31 +327,67 @@ static void LCHostOrientationRequestCallback(CFNotificationCenterRef center, voi
             fabs(time.doubleValue - NSDate.timeIntervalSinceReferenceDate) > 3.0) return;
         UIInterfaceOrientationMask mask = (UIInterfaceOrientationMask)maskValue.unsignedIntegerValue;
         if (mask == 0) return;
-        self.hostOrientationRequested = YES;
-        [self requestHostWindowSceneOrientation:mask];
+        // A background window must never rotate the shared host scene.
+        if (!self.isNativeWindow && ![MultitaskDockManager.shared isFrontApp:self.dataUUID]) return;
+        [self applyHostOrientation:mask owner:self.dataUUID];
     });
 }
 
-- (void)requestHostWindowSceneOrientation:(UIInterfaceOrientationMask)mask {
+- (void)applyHostOrientation:(UIInterfaceOrientationMask)mask owner:(NSString *)ownerUUID {
+    BOOL landscapeOnly = (mask & UIInterfaceOrientationMaskLandscape) != 0 &&
+                         (mask & UIInterfaceOrientationMaskPortrait) == 0;
+    if (!self.isNativeWindow) {
+        LCHostLandscapeOwner = landscapeOnly ? ownerUUID : nil;
+    }
+    [self requestHostWindowSceneOrientation:mask];
+}
+
++ (void)requestSceneGeometryUpdate:(UIWindowScene *)windowScene orientation:(UIInterfaceOrientationMask)mask {
+    if (!windowScene) return;
     if (@available(iOS 16.0, *)) {
-        UIWindowScene *windowScene = self.view.window.windowScene;
-        if (!windowScene) return;
         UIInterfaceOrientation current = windowScene.interfaceOrientation;
-        if (mask == UIInterfaceOrientationMaskPortrait && UIInterfaceOrientationIsPortrait(current)) return;
-        if (mask == UIInterfaceOrientationMaskLandscape && UIInterfaceOrientationIsLandscape(current)) return;
-        if (mask == UIInterfaceOrientationMaskAllButUpsideDown) {
-            // Release a forced preference: natural autorotation takes over.
-        }
+        BOOL wantsPortraitOnly = (mask & UIInterfaceOrientationMaskPortrait) != 0 &&
+                                 (mask & UIInterfaceOrientationMaskLandscape) == 0;
+        BOOL wantsLandscapeOnly = (mask & UIInterfaceOrientationMaskLandscape) != 0 &&
+                                  (mask & UIInterfaceOrientationMaskPortrait) == 0;
+        if (wantsPortraitOnly && UIInterfaceOrientationIsPortrait(current)) return;
+        if (wantsLandscapeOnly && UIInterfaceOrientationIsLandscape(current)) return;
         UIWindowSceneGeometryPreferencesIOS *preferences =
             [[UIWindowSceneGeometryPreferencesIOS alloc] initWithInterfaceOrientations:mask];
         [windowScene requestGeometryUpdateWithPreferences:preferences errorHandler:^(NSError * _Nonnull error) {
             NSLog(@"[LC] host orientation update to mask %lu failed: %@", (unsigned long)mask, error);
         }];
-        // Virtual windows live in the host window; re-seat the dock after rotation.
+        // Re-seat the dock and run a follow-up layout pass once the rotation settles.
         dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(0.4 * NSEC_PER_SEC)), dispatch_get_main_queue(), ^{
             [MultitaskDockManager.shared refreshDockAfterHostRotation];
         });
     }
+}
+
++ (void)restorePortraitIfOwnerChangedTo:(NSString *)frontUUID {
+    if (LCHostLandscapeOwner.length == 0) return;
+    if (frontUUID.length && [frontUUID isEqualToString:LCHostLandscapeOwner]) return;
+    LCHostLandscapeOwner = nil;
+    [self requestSceneGeometryUpdate:LCActiveHostWindowScene() orientation:UIInterfaceOrientationMaskPortrait];
+}
+
++ (void)releaseOrientationIfOwnedBy:(NSString *)ownerUUID {
+    if (ownerUUID.length == 0 || ![LCHostLandscapeOwner isEqualToString:ownerUUID]) return;
+    LCHostLandscapeOwner = nil;
+    [self requestSceneGeometryUpdate:LCActiveHostWindowScene() orientation:UIInterfaceOrientationMaskPortrait];
+}
+
+- (void)requestHostWindowSceneOrientation:(UIInterfaceOrientationMask)mask {
+    [AppSceneViewController requestSceneGeometryUpdate:self.view.window.windowScene orientation:mask];
+}
+
++ (void)toggleHostOrientationForOwner:(NSString *)ownerUUID {
+    UIWindowScene *scene = LCActiveHostWindowScene();
+    if (!scene) return;
+    BOOL isLandscape = UIInterfaceOrientationIsLandscape(scene.interfaceOrientation);
+    UIInterfaceOrientationMask target = isLandscape ? UIInterfaceOrientationMaskPortrait : UIInterfaceOrientationMaskLandscape;
+    LCHostLandscapeOwner = isLandscape ? nil : ownerUUID;
+    [self requestSceneGeometryUpdate:scene orientation:target];
 }
 
 - (void)terminate {
@@ -469,10 +524,9 @@ static void LCHostOrientationRequestCallback(CFNotificationCenterRef center, voi
                                                LCHostOrientationRequestNotification,
                                                NULL);
         }
-        if (self.hostOrientationRequested && !self.isNativeWindow) {
-            self.hostOrientationRequested = NO;
-            // Virtual windows share the host scene: release its forced orientation.
-            [self requestHostWindowSceneOrientation:UIInterfaceOrientationMaskAllButUpsideDown];
+        if (!self.isNativeWindow) {
+            // If this window owned the host's forced landscape, fall back to portrait.
+            [AppSceneViewController releaseOrientationIfOwnedBy:self.dataUUID];
         }
 
         [self.delegate appSceneVCAppDidExit:self];

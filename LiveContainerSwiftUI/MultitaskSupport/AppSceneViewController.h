@@ -42,5 +42,12 @@ API_AVAILABLE(ios(16.0))
 - (void)openURLScheme:(NSString *)urlString;
 - (void)handleStatusBarTapAction:(UIAction *)action;
 - (BOOL)usesHostingControllerAPI;
+// Host-side orientation control for multitask windows. Virtual windows share
+// the host scene, so a landscape request is remembered by owner and released
+// when another app (or LC home) comes to the front.
+- (void)applyHostOrientation:(UIInterfaceOrientationMask)mask owner:(nullable NSString *)ownerUUID;
++ (void)restorePortraitIfOwnerChangedTo:(nullable NSString *)frontUUID NS_SWIFT_NAME(restorePortraitIfNeeded(frontApp:));
++ (void)releaseOrientationIfOwnedBy:(nullable NSString *)ownerUUID;
++ (void)toggleHostOrientationForOwner:(nullable NSString *)ownerUUID NS_SWIFT_NAME(toggleHostOrientation(owner:));
 @end
 
