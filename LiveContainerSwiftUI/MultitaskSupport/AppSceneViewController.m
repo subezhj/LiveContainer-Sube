@@ -64,6 +64,8 @@
         @"bookmarks": bookmarks,
         @"lcHomePath": NSHomeDirectory(),
     }.mutableCopy;
+    // Diagnostic only. LiveProcess chooses its own group from its signed entitlements.
+    if (LCSharedUtils.appGroupPath) userInfo[@"hostAppGroupID"] = LCSharedUtils.appGroupID;
     
     NSString* launchAppUrlScheme = [NSUserDefaults.standardUserDefaults stringForKey:@"launchAppUrlScheme"];
     [NSUserDefaults.lcUserDefaults removeObjectForKey:@"launchAppUrlScheme"];

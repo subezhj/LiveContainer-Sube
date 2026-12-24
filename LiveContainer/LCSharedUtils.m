@@ -19,12 +19,11 @@ NSString* FBSOpenApplicationOptionKeyPayloadURL = @"__PayloadURL";
     dispatch_once(&onceToken, ^{
 #if !TARGET_OS_SIMULATOR
         void* taskSelf = SecTaskCreateFromSelf(NULL);
-        CFErrorRef error = NULL;
-        CFTypeRef cfans = SecTaskCopyValueForEntitlement(taskSelf, CFSTR("com.apple.developer.team-identifier"), &error);
-        if(cfans && CFGetTypeID(cfans) == CFStringGetTypeID()) {
-            ans = (__bridge NSString*)cfans;
+        if (taskSelf) {
+            id team = CFBridgingRelease(SecTaskCopyValueForEntitlement(taskSelf, CFSTR("com.apple.developer.team-identifier"), NULL));
+            if ([team isKindOfClass:NSString.class]) ans = team;
+            CFRelease(taskSelf);
         }
-        CFRelease(taskSelf);
 #endif
         if(!ans) {
             // the above seems not to work if the device is jailbroken by Palera1n, so we use the public api one as backup
@@ -57,53 +56,46 @@ NSString* FBSOpenApplicationOptionKeyPayloadURL = @"__PayloadURL";
     static dispatch_once_t once;
     static NSString *appGroupID = @"Unknown";
     dispatch_once(&once, ^{
-        NSArray* possibleAppGroups = @[
-            [@"group.com.SideStore.SideStore" stringByAppendingPathExtension:[self teamIdentifier]],
-            [@"group.com.rileytestut.AltStore" stringByAppendingPathExtension:[self teamIdentifier]]
-        ];
-        
-        // we prefer app groups with "Apps" in it, which indicate this app group is actually used by the store.
-        for (NSString *group in possibleAppGroups) {
-            NSURL *path = [NSFileManager.defaultManager containerURLForSecurityApplicationGroupIdentifier:group];
-            if(!path) {
-                continue;
+        NSFileManager *fm = NSFileManager.defaultManager;
+        NSString *team = self.teamIdentifier;
+        // Keep the store order. Prefer a store with an Apps directory over an empty one.
+        if (team.length) {
+            NSString *firstAvailable = nil;
+            for (NSString *prefix in @[@"group.com.SideStore.SideStore", @"group.com.rileytestut.AltStore"]) {
+                NSString *group = [prefix stringByAppendingPathExtension:team];
+                NSURL *url = [fm containerURLForSecurityApplicationGroupIdentifier:group];
+                if (!url) continue;
+                if ([fm fileExistsAtPath:[url URLByAppendingPathComponent:@"Apps"].path]) {
+                    appGroupID = group;
+                    return;
+                }
+                if (!firstAvailable) firstAvailable = group;
             }
-            NSURL *bundlePath = [path URLByAppendingPathComponent:@"Apps"];
-            if ([NSFileManager.defaultManager fileExistsAtPath:bundlePath.path]) {
-                // This will fail if LiveContainer is installed in both stores, but it should never be the case
-                appGroupID = group;
+            if (firstAvailable) {
+                appGroupID = firstAvailable;
                 return;
             }
         }
-        
-        // if no "Apps" is found, we choose a valid group
-        for (NSString *group in possibleAppGroups) {
-            NSURL *path = [NSFileManager.defaultManager containerURLForSecurityApplicationGroupIdentifier:group];
-            if(!path) {
-                continue;
-            }
-            appGroupID = group;
-            return;
-        }
-        
-        // if no possibleAppGroup is found, we detect app group from entitlement file
-        // Cache app group after importing cert so we don't have to analyze executable every launch
-        NSString *cached = [lcUserDefaults objectForKey:@"LCAppGroupID"];
-        if (cached && [NSFileManager.defaultManager containerURLForSecurityApplicationGroupIdentifier:cached]) {
+
+        NSString *cached = [lcUserDefaults stringForKey:@"LCAppGroupID"];
+        if (cached.length && ![cached isEqualToString:@"Unknown"] &&
+            [fm containerURLForSecurityApplicationGroupIdentifier:cached]) {
             appGroupID = cached;
             return;
         }
-        CFErrorRef error = NULL;
-        void* taskSelf = SecTaskCreateFromSelf(NULL);
-        CFTypeRef value = SecTaskCopyValueForEntitlement(taskSelf, CFSTR("com.apple.security.application-groups"), &error);
-        CFRelease(taskSelf);
-        
-        if(!value) {
-            return;
-        }
-        NSArray* appGroups = (__bridge NSArray *)value;
-        if(appGroups.count > 0) {
-            appGroupID = [appGroups firstObject];
+
+        // A re-signer may declare several groups. Only use a container granted to this process.
+        void *task = SecTaskCreateFromSelf(NULL);
+        if (!task) return;
+        id groups = CFBridgingRelease(SecTaskCopyValueForEntitlement(task, CFSTR("com.apple.security.application-groups"), NULL));
+        CFRelease(task);
+        if (![groups isKindOfClass:NSArray.class]) return;
+        for (NSString *group in groups) {
+            if ([group isKindOfClass:NSString.class] && group.length &&
+                [fm containerURLForSecurityApplicationGroupIdentifier:group]) {
+                appGroupID = group;
+                return;
+            }
         }
     });
     return appGroupID;

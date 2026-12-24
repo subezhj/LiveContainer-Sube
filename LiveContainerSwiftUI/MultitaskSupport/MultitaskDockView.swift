@@ -177,12 +177,6 @@ private enum AppInfoProvider {
         static let standardSpringDamping: CGFloat = 0.8
         static let standardSpringVelocity: CGFloat = 0.3
 
-        // Hide (Ann 2026-11-23): a calm dematerialize, not a
-        // performance — the exit fades in place at a small
-        // scale on a plain ease curve. (The matching entrance
-        // animation is gone: a session now starts on the
-        // handle, whose own fadeIn is the entrance.)
-        static let showHideScale: CGFloat = 0.92
         static let hideAnimationDuration: TimeInterval = 0.18
 
         // Collapse/expand morph (Ann 2026-11-24): ONE physical
@@ -1701,6 +1695,7 @@ private enum AppInfoProvider {
                 // up is the expand's entrance: the formed
                 // dock travelling in from off its edge, on
                 // the slide spring (Ann 2026-12-01).
+                let session = dockSession
                 UIView.animate(
                     withDuration: Constants.slideAnimationDuration,
                     delay: 0,
@@ -1710,6 +1705,7 @@ private enum AppInfoProvider {
                 ) {
                     hostingController.view.frame = newFrame
                 } completion: { _ in
+                    guard session == self.dockSession else { return }
                     self.slideSpringActive = false
                 }
             } else {
@@ -1745,80 +1741,46 @@ private enum AppInfoProvider {
         }
     }
     
+    // Change visibility in queue order. A prior dismissal must never remove a new session's handle.
+    private var dockSession = 0
+
     @objc public func showDock() {
-        guard isDockEnabled() else { return }
-        guard !isVisible, let hostingController = hostingController else { return }
-        
-        guard let keyWindow = self.keyWindow else { return }
-        
         DispatchQueue.main.async {
+            guard self.isDockEnabled(), !self.isVisible, let view = self.hostingController?.view,
+                  let window = self.keyWindow else { return }
+            self.dockSession &+= 1
             self.isVisible = true
-            // The multitask session takes the screen over:
-            // the single-task handle (if this run has one)
-            // stands down until the session ends.
-            LCSingleTaskHandleKeeper.shared.suspend()
-            // A fresh multitask session always starts collapsed,
-            // even if the previous session ended expanded — and
-            // collapsed means the handle now (the orb is gone):
-            // the dock starts parked off-screen and the handle
-            // fades in at the edge.
             self.isCollapsed = true
             self.isDockHidden = true
-
-            let screenBounds = keyWindow.bounds
-            let currentDockWidth = self.dockWidth
-            let initialHeight = Constants.initialDockShowHeight
-            
-            // If not already in view hierarchy, add it
-            if hostingController.view.superview == nil {
-                keyWindow.addSubview(hostingController.view)
-                hostingController.view.frame = CGRect(
-                    x: screenBounds.width - currentDockWidth,
-                    y: (screenBounds.height - initialHeight) / 2,
-                    width: currentDockWidth,
-                    height: initialHeight
-                )
+            LCSingleTaskHandleKeeper.shared.suspend()
+            view.layer.removeAllAnimations()
+            view.alpha = 1
+            if view.superview !== window {
+                window.addSubview(view)
+                let height = Constants.initialDockShowHeight
+                view.frame = CGRect(x: window.bounds.width - self.dockWidth,
+                                    y: (window.bounds.height - height) / 2,
+                                    width: self.dockWidth, height: height)
             }
-            
             self.updateDockFrame(animated: false)
-
-            // No entrance animation on the hosting view: it is
-            // parked off-screen, and the handle's own fadeIn is
-            // the entrance.
-            hostingController.view.alpha = 1
-            hostingController.view.transform = .identity
         }
     }
-    
-    @objc public func hideDock() {
-        guard isVisible, let hostingController = hostingController else { return }
 
+    @objc public func hideDock() {
         DispatchQueue.main.async {
-            // Fade out in place (Ann 2026-11-23): the old exit also
-            // shrank to 0.8 and slid the dock off-screen mid-fade —
-            // motion nobody could see, plus a frame jump to undo on
-            // the next show. At alpha 0 the view takes no touches,
-            // and showDock re-frames before fading back in anyway.
-            UIView.animate(
-                withDuration: Constants.hideAnimationDuration,
-                delay: 0,
-                options: .curveEaseIn
-            ) {
-                hostingController.view.alpha = 0
-                hostingController.view.transform = CGAffineTransform(scaleX: Constants.showHideScale, y: Constants.showHideScale)
-            } completion: { _ in
-                self.isVisible = false
-                // The next session starts collapsed again (see showDock).
-                self.isCollapsed = true
-                self.isDockHidden = false
-                hostingController.view.transform = .identity
-                self.syncTapOutsideScrim()
-                // A dismissed dock leaves no handle behind either.
-                self.hiddenHandle?.removeFromSuperview()
-                self.hiddenHandle = nil
-                // The multitask session is over: a suspended
-                // single-task handle may come back.
-                LCSingleTaskHandleKeeper.shared.resume()
+            guard self.isVisible, let view = self.hostingController?.view else { return }
+            self.dockSession &+= 1
+            self.isVisible = false
+            self.isCollapsed = true
+            self.isDockHidden = false
+            self.slideOutInFlight = false
+            self.slideSpringActive = false
+            self.syncTapOutsideScrim()
+            self.removeHiddenHandle()
+            LCSingleTaskHandleKeeper.shared.resume()
+            UIView.animate(withDuration: Constants.hideAnimationDuration, delay: 0,
+                           options: [.beginFromCurrentState, .curveEaseIn]) {
+                view.alpha = 0
             }
         }
     }
@@ -1905,7 +1867,8 @@ private enum AppInfoProvider {
             // and only once it is off screen do the flags
             // flip and the frame settle into the hidden
             // parked frame the handle sync hangs off.
-            if self.slideOutInFlight { return }
+            guard self.isVisible, !self.slideOutInFlight else { return }
+            let session = self.dockSession
             guard let view = self.hostingController?.view else {
                 self.isCollapsed = true
                 self.isDockHidden = true
@@ -1935,6 +1898,7 @@ private enum AppInfoProvider {
                 view.frame = outFrame
                 handle?.alpha = 0.85
             } completion: { _ in
+                guard session == self.dockSession else { return }
                 self.slideOutInFlight = false
                 self.isCollapsed = true
                 self.isDockHidden = true
@@ -2646,7 +2610,7 @@ final class LCSingleTaskHandleKeeper: NSObject {
 public struct MultitaskDockSwiftView: View {
     @EnvironmentObject var dockManager: MultitaskDockManager
     @State private var dragOffset = CGSize.zero
-    @State private var snapGeneration = 0
+    @State private var pendingSnap: UUID?
     @State private var homeLongPressTriggered = false
     @State private var showCloseAllConfirm = false
 
@@ -2830,14 +2794,17 @@ public struct MultitaskDockSwiftView: View {
             .offset(dragOffset)
             .position(x: g.size.width / 2, y: g.size.height / 2)
         }
-
-
-
         .ignoresSafeArea()
+        .onChange(of: dockManager.isVisible) { visible in
+            if !visible {
+                pendingSnap = nil
+                dragOffset = .zero
+            }
+        }
         .gesture(
             DragGesture(minimumDistance: 8)
             .onChanged { value in
-                snapGeneration &+= 1
+                if pendingSnap != nil { pendingSnap = nil }
                 let translation = value.translation
                 let distance = hypot(translation.width, translation.height)
                 if distance > 8 {
@@ -2861,12 +2828,14 @@ public struct MultitaskDockSwiftView: View {
                     isOnRightSide: right, dockWidth: frame.width, screenWidth: bounds.width)
                 let y = dockManager.calculateTargetY(for: dragged, dockHeight: frame.height, screenHeight: bounds.height)
                 let offset = CGSize(width: x - frame.minX, height: y - frame.minY)
-                snapGeneration &+= 1
-                let generation = snapGeneration
+                let snap = UUID()
+                pendingSnap = snap
                 withAnimation(.spring(response: 0.34, dampingFraction: 0.85)) { dragOffset = offset }
                 DispatchQueue.main.asyncAfter(deadline: .now() + MultitaskDockManager.Constants.longAnimationDuration) {
-                    guard generation == snapGeneration else { return }
-                    if window.bounds == bounds, dockManager.hostingController?.view.frame == frame {
+                    guard pendingSnap == snap else { return }
+                    pendingSnap = nil
+                    if dockManager.isVisible, dockManager.keyWindow === window, window.bounds == bounds,
+                       dockManager.hostingController?.view.frame == frame {
                         dockManager.updateFrameAfterAnimation(finalOffset: offset)
                     }
                     dragOffset = .zero

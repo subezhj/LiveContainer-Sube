@@ -251,6 +251,20 @@ static void *getAppEntryPoint(void *handle) {
 static NSString *LCMissingCertificateMessage(NSString *process) {
     BOOL shared = LCSharedUtils.appGroupPath != nil;
     BOOL chinese = [NSLocale.preferredLanguages.firstObject hasPrefix:@"zh"];
+    if ([process isEqualToString:@"LiveProcess"]) {
+        NSExtensionContext *context = [NSClassFromString(@"LiveProcessHandler") extensionContext];
+        NSExtensionItem *request = context.inputItems.firstObject;
+        NSString *hostGroup = request.userInfo[@"hostAppGroupID"];
+        if (![hostGroup isKindOfClass:NSString.class] || !hostGroup.length || !shared ||
+            ![LCSharedUtils.appGroupID isEqualToString:hostGroup]) {
+            return chinese
+                ? @"LiveProcess 与主程序没有使用同一个可访问的应用组，无法读取免 JIT 配置。请在签名时保留扩展，并为两者授权同一个 App Group。"
+                : @"LiveProcess and the host are not using the same accessible App Group. Keep the extension and authorize the same App Group for both when signing.";
+        }
+        return chinese
+            ? @"LiveProcess 与主程序使用相同应用组，但扩展未读到免 JIT 证书密码。请在「设置 → 免 JIT 模式诊断」检查证书导入状态。"
+            : @"LiveProcess and the host use the same App Group, but the extension cannot read the JIT-Less certificate password. Check certificate import in Settings → JIT-Less Mode Diagnose.";
+    }
     NSString *detail;
     if (chinese) {
         detail = shared ? @"未读到免 JIT 证书密码。" : @"无法访问共享应用组，也未读到免 JIT 证书密码。";
