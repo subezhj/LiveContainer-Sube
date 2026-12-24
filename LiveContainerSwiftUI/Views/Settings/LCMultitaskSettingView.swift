@@ -42,6 +42,7 @@ struct LCMultitaskSettingView: View {
     @AppStorage("LCLaunchInMultitaskMode") var launchInMultitaskMode = false
     @AppStorage("LCLaunchMultitaskMaximized") var launchMultitaskMaximized = false
     @AppStorage("LCHideWindowBar") var hideWindowBar = false
+    @AppStorage("LCAutoHideWindowBar") var autoHideWindowBar = true
     @AppStorage("LCMultitaskBottomWindowBar", store: LCUtils.appGroupUserDefault) var bottomWindowBar = false
     @AppStorage("LCAutoEndPiP", store: LCUtils.appGroupUserDefault) var autoEndPiP = false
     @AppStorage("LCSkipTerminatedScreen", store: LCUtils.appGroupUserDefault) var skipTerminatedScreen = false
@@ -110,6 +111,10 @@ struct LCMultitaskSettingView: View {
                         Text("lc.settings.hideWindowBar.gestureGuide".loc)
                             .font(.footnote)
                             .foregroundColor(.secondary)
+                    } else {
+                        Toggle(isOn: $autoHideWindowBar) {
+                            Text("自动隐藏窗口栏（不遮挡应用）")
+                        }
                     }
                     Toggle(isOn: $autoEndPiP) {
                         Text("lc.settings.autoEndPiP".loc)

@@ -11,7 +11,7 @@
 static const CGFloat LCWindowRadius = 24;
 static const CGFloat LCWindowBarHeight = 36;
 static const CGFloat LCResizeHandleSize = 44;
-@interface DecoratedAppSceneViewController() <UIGestureRecognizerDelegate, UIContextMenuInteractionDelegate>
+@interface DecoratedAppSceneViewController() <UIGestureRecognizerDelegate, UIContextMenuInteractionDelegate, UIPopoverPresentationControllerDelegate>
 @property(nonatomic) NSArray* activatedVerticalConstraints;
 @property(nonatomic) UIPanGestureRecognizer *moveGesture;
 @property(nonatomic) NSString* dataUUID;
@@ -27,9 +27,21 @@ static const CGFloat LCResizeHandleSize = 44;
 @property(nonatomic) bool isAppTerminationRequested;
 @property(nonatomic) BOOL cornerMenuActive;
 @property(nonatomic) BOOL isMinimizing;
+@property(nonatomic) BOOL barAutoHidden;
+@property(nonatomic) NSUInteger barHideToken;
+@property(nonatomic, strong) UIView *barRevealHandle;
+@property(nonatomic, strong) NSLayoutConstraint *revealTopConstraint;
+@property(nonatomic, strong) NSLayoutConstraint *revealBottomConstraint;
+@property(nonatomic, strong) UILabel *moreScaleLabel;
 - (UIButton *)windowButton:(NSString *)symbol label:(NSString *)label action:(SEL)action;
 - (void)updateZoomButton;
 - (NSArray<UIMenuElement *> *)windowMenuElements;
+- (BOOL)barAutoHideEnabled;
+- (void)scheduleBarAutoHide;
+- (void)revealWindowBar;
+- (void)showMorePanel;
+- (void)dismissMorePanel;
+- (void)updateScaleLabel;
 @end
 
 @implementation DecoratedAppSceneViewController
@@ -73,7 +85,7 @@ static const CGFloat LCResizeHandleSize = 44;
     UIButton *minimize = [self windowButton:@"minus" label:@"最小化" action:@selector(minimizeWindow)];
     self.maximizeButton = [self windowButton:@"arrow.up.left.and.arrow.down.right" label:@"最大化" action:@selector(maximizeWindow)];
     [self updateZoomButton];
-    UIButton *menuButton = [self windowButton:@"ellipsis" label:@"更多操作" action:NULL];
+    UIButton *menuButton = [self windowButton:@"ellipsis" label:@"更多操作" action:@selector(showMorePanel)];
     // The glass is inset vertically, leaving all four touch targets at 36 x 36.
     UIVisualEffectView *glass = [[UIVisualEffectView alloc] initWithEffect:
         [UIBlurEffect effectWithStyle:UIBlurEffectStyleSystemMaterial]];
@@ -102,12 +114,6 @@ static const CGFloat LCResizeHandleSize = 44;
         [controls.topAnchor constraintEqualToAnchor:lightsView.topAnchor],
         [controls.bottomAnchor constraintEqualToAnchor:lightsView.bottomAnchor]
     ]];
-    __weak typeof(self) weakSelf = self;
-    UIDeferredMenuElement *deferredMenu = [UIDeferredMenuElement elementWithUncachedProvider:^(void (^ _Nonnull completion)(NSArray<UIMenuElement *> * _Nonnull)) {
-        completion(weakSelf ? [weakSelf windowMenuElements] : @[]);
-    }];
-    menuButton.menu = [UIMenu menuWithChildren:@[deferredMenu]];
-    menuButton.showsMenuAsPrimaryAction = YES;
     self.menuButton = menuButton;
     [self.view insertSubview:lightsView belowSubview:self.resizeHandle];
     lightsView.translatesAutoresizingMaskIntoConstraints = NO;
@@ -137,7 +143,151 @@ static const CGFloat LCResizeHandleSize = 44;
         zoom.timingFunction = [CAMediaTimingFunction functionWithControlPoints:0.18 :0.85 :0.25 :1];
         [self.view.layer addAnimation:zoom forKey:@"lc.open.zoom"];
     }
+    [self scheduleBarAutoHide];
     return self;
+}
+
+// MARK: - Auto-hiding window bar
+
+- (BOOL)barAutoHideEnabled {
+    if ([self shouldHideWindowBar]) return NO;
+    id value = [NSUserDefaults.lcUserDefaults objectForKey:@"LCAutoHideWindowBar"];
+    return value == nil ? YES : [value boolValue];
+}
+
+- (void)scheduleBarAutoHide {
+    self.barHideToken += 1;
+    NSUInteger token = self.barHideToken;
+    if (self.barAutoHidden || ![self barAutoHideEnabled]) return;
+    __weak typeof(self) weakSelf = self;
+    dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(4.0 * NSEC_PER_SEC)), dispatch_get_main_queue(), ^{
+        DecoratedAppSceneViewController *strongSelf = weakSelf;
+        if (!strongSelf || strongSelf.barHideToken != token) return;
+        if (![strongSelf barAutoHideEnabled] || strongSelf.isMinimizing || strongSelf.presentedViewController ||
+            strongSelf.moveGesture.state == UIGestureRecognizerStateBegan ||
+            strongSelf.moveGesture.state == UIGestureRecognizerStateChanged) {
+            [strongSelf scheduleBarAutoHide];
+            return;
+        }
+        strongSelf.barAutoHidden = YES;
+        [strongSelf updateVerticalConstraints];
+    });
+}
+
+- (void)revealWindowBar {
+    if (!self.barAutoHidden) return;
+    self.barAutoHidden = NO;
+    [self updateVerticalConstraints];
+    [self scheduleBarAutoHide];
+    [[[UIImpactFeedbackGenerator alloc] initWithStyle:UIImpactFeedbackStyleLight] impactOccurred];
+}
+
+- (void)revealHandleTapped {
+    [self revealWindowBar];
+}
+
+// MARK: - Custom "more" panel
+
+- (void)updateScaleLabel {
+    self.moreScaleLabel.text = [NSString stringWithFormat:@"缩放 %d%%", (int)(self.scaleRatio * 100.0 + 0.5)];
+}
+
+- (UIButton *)panelButtonWithTitle:(NSString *)title symbol:(NSString *)symbol action:(SEL)action {
+    UIButton *button = [UIButton buttonWithType:UIButtonTypeSystem];
+    UIButtonConfiguration *config = [UIButtonConfiguration plainButtonConfiguration];
+    config.image = [UIImage systemImageNamed:symbol];
+    config.title = title;
+    config.imagePadding = 10;
+    config.baseForegroundColor = UIColor.labelColor;
+    config.contentInsets = NSDirectionalEdgeInsetsMake(7, 2, 7, 2);
+    button.configuration = config;
+    button.contentHorizontalAlignment = UIControlContentHorizontalAlignmentLeading;
+    [button addTarget:self action:action forControlEvents:UIControlEventTouchUpInside];
+    return button;
+}
+
+- (void)showMorePanel {
+    if (self.presentedViewController) return;
+    [self scheduleBarAutoHide];
+    UIViewController *panel = [[UIViewController alloc] initWithNibName:nil bundle:nil];
+    panel.modalPresentationStyle = UIModalPresentationPopover;
+    panel.preferredContentSize = CGSizeMake(236, 184);
+    UIStackView *stack = [[UIStackView alloc] init];
+    stack.axis = UILayoutConstraintAxisVertical;
+    stack.spacing = 6;
+    stack.translatesAutoresizingMaskIntoConstraints = NO;
+    [panel.view addSubview:stack];
+    [NSLayoutConstraint activateConstraints:@[
+        [stack.topAnchor constraintEqualToAnchor:panel.view.topAnchor constant:14],
+        [stack.bottomAnchor constraintEqualToAnchor:panel.view.bottomAnchor constant:-14],
+        [stack.leadingAnchor constraintEqualToAnchor:panel.view.leadingAnchor constant:14],
+        [stack.trailingAnchor constraintEqualToAnchor:panel.view.trailingAnchor constant:-14]
+    ]];
+
+    UILabel *pidLabel = [[UILabel alloc] init];
+    pidLabel.text = [NSString stringWithFormat:@"PID: %d", self.appSceneVC.pid];
+    pidLabel.font = [UIFont monospacedDigitSystemFontOfSize:13 weight:UIFontWeightMedium];
+    pidLabel.textColor = UIColor.secondaryLabelColor;
+    [stack addArrangedSubview:pidLabel];
+
+    [stack addArrangedSubview:[self panelButtonWithTitle:@"复制 PID" symbol:@"doc.on.doc" action:@selector(copyPIDFromPanel)]];
+    BOOL inPiP = [PiPManager.shared isPiPWithVC:self.appSceneVC];
+    [stack addArrangedSubview:[self panelButtonWithTitle:inPiP ? @"退出画中画" : @"画中画"
+                                                  symbol:@"pip.enter"
+                                                  action:@selector(togglePiPFromPanel)]];
+
+    UILabel *scaleLabel = [[UILabel alloc] init];
+    scaleLabel.font = [UIFont preferredFontForTextStyle:UIFontTextStyleFootnote];
+    scaleLabel.textColor = UIColor.secondaryLabelColor;
+    self.moreScaleLabel = scaleLabel;
+    [self updateScaleLabel];
+    [stack addArrangedSubview:scaleLabel];
+
+    UISlider *slider = [[UISlider alloc] init];
+    slider.minimumValue = 0.5;
+    slider.maximumValue = 2.0;
+    slider.value = self.scaleRatio;
+    [slider addTarget:self action:@selector(scaleSliderChanged:) forControlEvents:UIControlEventValueChanged];
+    [stack addArrangedSubview:slider];
+
+    UIPopoverPresentationController *popover = panel.popoverPresentationController;
+    popover.sourceView = self.menuButton;
+    popover.sourceRect = self.menuButton.bounds;
+    popover.permittedArrowDirections = UIPopoverArrowDirectionUp | UIPopoverArrowDirectionDown;
+    popover.delegate = self;
+    [self presentViewController:panel animated:YES completion:nil];
+}
+
+- (void)dismissMorePanel {
+    if (self.presentedViewController) {
+        [self dismissViewControllerAnimated:YES completion:^{
+            [self scheduleBarAutoHide];
+        }];
+    } else {
+        [self scheduleBarAutoHide];
+    }
+}
+
+- (void)copyPIDFromPanel {
+    UIPasteboard.generalPasteboard.string = @(self.appSceneVC.pid).stringValue;
+    [self dismissMorePanel];
+}
+
+- (void)togglePiPFromPanel {
+    if ([PiPManager.shared isPiPWithVC:self.appSceneVC]) {
+        [PiPManager.shared stopPiP];
+    } else {
+        [PiPManager.shared startPiPWithVC:self.appSceneVC];
+    }
+    [self dismissMorePanel];
+}
+
+- (UIModalPresentationStyle)adaptivePresentationStyleForPresentationController:(UIPresentationController *)controller traitCollection:(UITraitCollection *)traitCollection {
+    return UIModalPresentationNone;
+}
+
+- (void)presentationControllerDidDismiss:(UIPresentationController *)presentationController {
+    [self scheduleBarAutoHide];
 }
 
 - (NSArray<UIMenuElement *> *)windowMenuElements {
@@ -284,6 +434,29 @@ static const CGFloat LCResizeHandleSize = 44;
     self.resizeHandle.alpha = _isMaximized ? 0.0 : 1.0;
     [self.resizeHandle addGestureRecognizer:resizeGesture];
     [self.view addSubview:self.resizeHandle];
+
+    // Small handle left behind while the floating bar auto-hides.
+    UIView *revealHandle = [[UIView alloc] init];
+    revealHandle.translatesAutoresizingMaskIntoConstraints = NO;
+    revealHandle.backgroundColor = [UIColor.labelColor colorWithAlphaComponent:0.32];
+    revealHandle.layer.cornerRadius = 7;
+    revealHandle.layer.cornerCurve = kCACornerCurveContinuous;
+    revealHandle.layer.borderWidth = 0.5;
+    revealHandle.layer.borderColor = [UIColor colorWithWhite:0.5 alpha:0.25].CGColor;
+    revealHandle.hidden = YES;
+    revealHandle.isAccessibilityElement = YES;
+    revealHandle.accessibilityLabel = @"显示窗口栏";
+    revealHandle.accessibilityTraits = UIAccessibilityTraitButton;
+    [revealHandle addGestureRecognizer:[[UITapGestureRecognizer alloc] initWithTarget:self action:@selector(revealHandleTapped)]];
+    self.barRevealHandle = revealHandle;
+    self.revealTopConstraint = [revealHandle.topAnchor constraintEqualToAnchor:self.view.topAnchor constant:4];
+    self.revealBottomConstraint = [revealHandle.bottomAnchor constraintEqualToAnchor:self.view.bottomAnchor constant:-4];
+    [NSLayoutConstraint activateConstraints:@[
+        [revealHandle.centerXAnchor constraintEqualToAnchor:self.view.centerXAnchor],
+        [revealHandle.widthAnchor constraintEqualToConstant:46],
+        [revealHandle.heightAnchor constraintEqualToConstant:14],
+    ]];
+    [self.view addSubview:revealHandle];
     
     self.windowSurface.layer.borderWidth = _isMaximized ? 0.0 : 0.5;
     self.windowSurface.layer.borderColor = [UIColor colorWithWhite:0.5 alpha:0.26].CGColor;
@@ -351,6 +524,7 @@ static const CGFloat LCResizeHandleSize = 44;
 - (void)scaleSliderChanged:(_UIPrototypingMenuSlider *)slider {
     self.scaleRatio = slider.value;
     self.appSceneVC.scaleRatio = _scaleRatio;
+    [self updateScaleLabel];
     if(self.appSceneVC.usesHostingControllerAPI) {
         self.appSceneVC.contentView.transform = CGAffineTransformMakeScale(_scaleRatio, _scaleRatio);
     } else {
@@ -370,6 +544,7 @@ static const CGFloat LCResizeHandleSize = 44;
 
 - (void)closeWindow {
     _isAppTerminationRequested = true;
+    self.barHideToken += 1;
     if([_appSceneVC isAppRunning]) {
         [_appSceneVC terminate];
     } else {
@@ -380,6 +555,11 @@ static const CGFloat LCResizeHandleSize = 44;
 - (void)minimizeWindow {
     if (self.view.hidden || self.isMinimizing) return;
     self.isMinimizing = YES;
+    self.barHideToken += 1;
+    if (self.barAutoHidden) {
+        self.barAutoHidden = NO;
+        [self updateVerticalConstraintsAnimated:NO];
+    }
     // iOS 式退场（Ann 2026-11-23 定，和入场对称）：窗口缩回悬浮
     // 坞里——帧飞到坞的方框、圆角收成图标圆角，快到时才淡出。
     // 完成后帧和圆角都复原、只留隐藏状态，切回前台的入场动画
@@ -469,6 +649,7 @@ static const CGFloat LCResizeHandleSize = 44;
             [self updateVerticalConstraintsAnimated:NO];
             [[MultitaskDockManager shared] updateStatusBarFix];
             [self updateCornerHandles];
+            [self scheduleBarAutoHide];
         }];
     } else {
         updateSettingsBlock = ^(UIMutableApplicationSceneSettings *settings) {
@@ -491,11 +672,13 @@ static const CGFloat LCResizeHandleSize = 44;
         } completion:^(BOOL finished) {
             [[MultitaskDockManager shared] updateStatusBarFix];
             [self updateCornerHandles];
+            [self scheduleBarAutoHide];
         }];
     }
 }
 
 - (void)appSceneVCAppDidExit:(AppSceneViewController*)vc {
+    self.barHideToken += 1;
     BOOL skipTerminationScreen = [NSUserDefaults.lcSharedDefaults boolForKey:@"LCSkipTerminatedScreen"];
     BOOL isManual = _isAppTerminationRequested;
     if(isManual || skipTerminationScreen) {
@@ -652,6 +835,8 @@ static const CGFloat LCResizeHandleSize = 44;
             }];
         }
         [self.view layoutIfNeeded];
+    } completion:^(BOOL finished) {
+        [self scheduleBarAutoHide];
     }];
 }
 
@@ -662,7 +847,7 @@ static const CGFloat LCResizeHandleSize = 44;
 // 一致。其余手势一律放行。
 - (BOOL)gestureRecognizerShouldBegin:(UIGestureRecognizer *)gestureRecognizer {
     if (gestureRecognizer != self.moveGesture) return YES;
-    if ([self shouldHideWindowBar]) return NO;
+    if ([self shouldHideWindowBar] || self.barAutoHidden) return NO;
     CGPoint location = [gestureRecognizer locationInView:self.view];
     CGSize size = self.view.bounds.size;
     BOOL bottomWindowBar = [NSUserDefaults.lcSharedDefaults boolForKey:@"LCMultitaskBottomWindowBar"];
@@ -682,6 +867,7 @@ static const CGFloat LCResizeHandleSize = 44;
 
     self.view.center = CGPointMake(self.view.center.x + point.x, self.view.center.y + point.y);
     [self updateOriginalFrame];
+    [self scheduleBarAutoHide];
 }
 
 - (void)resizeWindow:(UIPanGestureRecognizer*)sender {
@@ -697,6 +883,7 @@ static const CGFloat LCResizeHandleSize = 44;
     frame.size.height = MAX(2 * LCResizeHandleSize, frame.size.height + point.y);
     self.view.frame = frame;
     [self updateOriginalFrame];
+    [self scheduleBarAutoHide];
 }
 
 - (void)touchesBegan:(NSSet<UITouch *> *)touches withEvent:(UIEvent *)event {
@@ -820,7 +1007,8 @@ static const CGFloat LCResizeHandleSize = 44;
     [self.view layoutIfNeeded];
     void (^changes)(void) = ^{
         BOOL bottomWindowBar = [NSUserDefaults.lcSharedDefaults boolForKey:@"LCMultitaskBottomWindowBar"];
-        BOOL hideWindowBar = [self shouldHideWindowBar];
+        BOOL userHideBar = [self shouldHideWindowBar];
+        BOOL hideWindowBar = userHideBar || self.barAutoHidden;
         CGFloat inset = (hideWindowBar || self.isMaximized) ? 0 : 14;
         self.surfaceTop.constant = bottomWindowBar ? 0 : inset;
         self.surfaceBottom.constant = bottomWindowBar ? -inset : 0;
@@ -830,6 +1018,15 @@ static const CGFloat LCResizeHandleSize = 44;
         // 悬浮层的钮跟栏一起显隐（箭头钮在钮组里面，一起走）。
         self.lightsView.alpha = hideWindowBar ? 0 : 1;
         self.lightsView.hidden = hideWindowBar;
+        // The reveal handle only exists for auto-hide, not for the four-corner mode.
+        self.barRevealHandle.hidden = !(self.barAutoHidden && !userHideBar);
+        self.revealTopConstraint.active = NO;
+        self.revealBottomConstraint.active = NO;
+        if (bottomWindowBar) {
+            self.revealBottomConstraint.active = YES;
+        } else {
+            self.revealTopConstraint.active = YES;
+        }
         
         // Update safe area insets
         if(self.isMaximized) {
