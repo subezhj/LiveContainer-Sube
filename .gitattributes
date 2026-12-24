@@ -1,1 +1,2 @@
 .github/build_personal.sh text eol=lf
+Tests/Dock/*.sh text eol=lf

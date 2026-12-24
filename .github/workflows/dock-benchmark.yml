@@ -1,0 +1,22 @@
+name: Dock UIKit benchmark
+on:
+  push:
+    branches: [personal/sube-lc]
+    paths:
+      - 'Tests/Dock/**'
+      - '.github/workflows/dock-benchmark.yml'
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  simulator:
+    runs-on: xcode-27
+    timeout-minutes: 15
+    env:
+      DEVELOPER_DIR: /Applications/Xcode_27.2.app/Contents/Developer
+    steps:
+      - uses: actions/checkout@v6
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+      - run: bash Tests/Dock/benchmark.sh

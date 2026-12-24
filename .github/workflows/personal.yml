@@ -2,6 +2,7 @@ name: Sube LC standalone
 on:
   push:
     branches: [personal/sube-lc]
+    paths-ignore: ['Tests/Dock/**', '.github/workflows/dock-benchmark.yml', '.gitattributes', '.github/workflows/personal.yml']
   workflow_dispatch:
 
 permissions:
