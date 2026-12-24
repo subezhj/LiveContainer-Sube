@@ -354,8 +354,8 @@ struct LCJITLessDiagnoseView : View {
     }
     
     // Compare declarations only. An extension's runtime access cannot be tested by the host.
-    private func checkExtensionGroup() -> String {
-        guard let url = Bundle.main.builtInPlugInsURL?.appendingPathComponent("LiveProcess.appex/LiveProcess"),
+    private func checkExtensionGroup(_ embedded: Bundle?) -> String {
+        guard let url = embedded?.executableURL,
               FileManager.default.fileExists(atPath: url.path) else {
             return "未安装 LiveProcess。请在签名时保留多任务扩展。"
         }
@@ -400,7 +400,12 @@ struct LCJITLessDiagnoseView : View {
         
         store = LCUtils.store()
         appGroupAccessible = LCSharedUtils.appGroupPath() != nil
-        if sharedModel.multiLCStatus == 0 { groupCheck = checkExtensionGroup() }
+        if sharedModel.multiLCStatus == 0 {
+            let embedded = Bundle.main.builtInPlugInsURL.flatMap { Bundle(url: $0.appendingPathComponent("LiveProcess.appex")) }
+            let version = embedded?.infoDictionary?["CFBundleShortVersionString"] as? String ?? "—"
+            let host = Bundle.main.infoDictionary?["CFBundleShortVersionString"] as? String ?? "—"
+            groupCheck = "LiveContainer \(host) · LiveProcess.appex \(version)\n" + checkExtensionGroup(embedded)
+        }
         certificateDataFound = LCUtils.certificateData() != nil
         certificatePasswordFound = LCSharedUtils.certificatePassword() != nil
         if let lastUpdateDate = LCUtils.appGroupUserDefault.object(forKey: "LCCertificateUpdateDate") as? Date {

@@ -363,7 +363,7 @@ static NSString* invokeAppMain(NSString *selectedApp, NSString *selectedContaine
     if (!LCSharedUtils.certificatePassword && !isSideStore) {
 #if !TARGET_OS_SIMULATOR
         if(@available(iOS 26.0 ,*))  {
-            return LCMissingCertificateMessage(isLiveProcess ? @"LiveProcess" : @"Sube LC");
+            return LCMissingCertificateMessage(isLiveProcess ? @"LiveProcess" : @"LiveContainer");
         }
 #endif
         // First of all, let's check if we have JIT

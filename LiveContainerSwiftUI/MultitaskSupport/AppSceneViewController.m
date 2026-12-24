@@ -48,8 +48,15 @@
     
     // init extension
     NSError* error = nil;
-    _extension = [NSExtension extensionWithIdentifier:LCUtils.liveProcessBundleIdentifier error:&error];
-    if(error) {
+    NSString *extensionID = LCUtils.liveProcessBundleIdentifier;
+    if (extensionID.length) _extension = [NSExtension extensionWithIdentifier:extensionID error:&error];
+    if (!_extension || error) {
+        if (!error) {
+            NSString *message = [NSLocale.preferredLanguages.firstObject hasPrefix:@"zh"]
+                ? @"未找到可用的 LiveProcess 多任务扩展。请检查签名时是否保留了该扩展。"
+                : @"LiveProcess is unavailable. Check that the extension was retained when signing.";
+            error = [NSError errorWithDomain:@"LiveProcess" code:3 userInfo:@{NSLocalizedDescriptionKey: message}];
+        }
         [delegate appSceneVC:self didInitializeWithError:error];
         return nil;
     }
@@ -97,6 +104,17 @@
     __weak typeof(self) weakSelf = self;
     [_extension setRequestCancellationBlock:^(NSUUID *uuid, NSError *error) {
         [weakSelf appTerminationCleanUp];
+        // Identify a live extension error separately from a saved last-launch error.
+        if (error) {
+            NSURL *url = [NSBundle.mainBundle.builtInPlugInsURL URLByAppendingPathComponent:@"LiveProcess.appex"];
+            NSBundle *embedded = url ? [NSBundle bundleWithURL:url] : nil;
+            NSString *version = embedded.infoDictionary[@"CFBundleShortVersionString"] ?: @"—";
+            NSString *detail = [NSString stringWithFormat:@"%@\n\nLiveContainer %@ · LiveProcess.appex %@",
+                                error.localizedDescription, LCUtils.getVersionInfo, version];
+            NSMutableDictionary *info = error.userInfo.mutableCopy ?: [NSMutableDictionary dictionary];
+            info[NSLocalizedDescriptionKey] = detail;
+            error = [NSError errorWithDomain:error.domain code:error.code userInfo:info];
+        }
         [weakSelf.delegate appSceneVC:weakSelf didInitializeWithError:error];
     }];
     [_extension setRequestInterruptionBlock:^(NSUUID *uuid) {

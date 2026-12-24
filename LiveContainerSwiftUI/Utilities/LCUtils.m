@@ -42,12 +42,17 @@
 + (NSString *)liveProcessBundleIdentifier {
     // first check if we have LiveProcess extension in our own bundle
     NSBundle *liveProcessBundle = [NSBundle bundleWithPath:[NSBundle.mainBundle.builtInPlugInsPath stringByAppendingPathComponent:@"LiveProcess.appex"]];
-    if(liveProcessBundle) {
-        return liveProcessBundle.bundleIdentifier;
+    if (liveProcessBundle) {
+        return liveProcessBundle.executableURL ? liveProcessBundle.bundleIdentifier : nil;
     }
-    
-    // in LC2, attempt to guess LC1's LiveProcess extension
-    NSString *bundleID = [[@"com.kdt.livecontainer" stringByAppendingPathExtension:LCSharedUtils.teamIdentifier]
+
+    // Only secondary copies deliberately omit PlugIns. The primary app must never
+    // substitute a previously registered extension when the signer removed its own.
+    NSString *scheme = self.appUrlScheme.lowercaseString;
+    if (!scheme.length || [scheme isEqualToString:@"livecontainer"]) return nil;
+    NSString *team = LCSharedUtils.teamIdentifier;
+    if (!team.length) return nil;
+    NSString *bundleID = [[@"com.kdt.livecontainer" stringByAppendingPathExtension:team]
                           stringByAppendingPathExtension:@"LiveProcess"];
     if([NSExtension extensionWithIdentifier:bundleID error:nil]) {
         return bundleID;

@@ -28,7 +28,8 @@ for target in "$app"/PlugIns/*.appex "$app"; do
     codesign --force --sign - --preserve-metadata=entitlements "$target"
   fi
 done
-plutil -extract CFBundleDisplayName raw "$app/Info.plist"
+test "$(plutil -extract CFBundleDisplayName raw "$app/Info.plist")" = LiveContainer
+test "$(plutil -extract CFBundleIdentifier raw "$app/Info.plist")" = com.kdt.livecontainer
 # Read the XML entitlement slot of the actual arm64 executables in the payload.
 python3 - "$app" <<'PY'
 from pathlib import Path
