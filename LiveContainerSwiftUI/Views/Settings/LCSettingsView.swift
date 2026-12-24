@@ -491,7 +491,11 @@ struct LCSettingsView: View {
             )
         }
         .navigationViewStyle(StackNavigationViewStyle())
+        .onReceive(NotificationCenter.default.publisher(for: UIApplication.didBecomeActiveNotification)) { _ in
+            certificateDataFound = LCUtils.certificateData() != nil && LCSharedUtils.certificatePassword() != nil
+        }
         .onAppear() {
+            certificateDataFound = LCUtils.certificateData() != nil && LCSharedUtils.certificatePassword() != nil
             if !isViewAppeared {
                 guard sharedModel.selectedTab == .settings, let link = sharedModel.deepLink else { return }
                 sharedModel.deepLink = nil

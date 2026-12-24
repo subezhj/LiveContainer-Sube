@@ -12,100 +12,37 @@ import Combine
 import CoreMotion
 
 // MARK: - App Info Provider
-class AppInfoProvider {
-    
-    static let shared = AppInfoProvider()
-    
-    private var infoCacheByUUID = [String: LCAppInfo]()
-    private var infoCacheByName = [String: LCAppInfo]()
-    private let cacheQueue = DispatchQueue(label: "com.livecontainer.appinfoprovider.cachequeue", attributes: .concurrent)
-    
-    private init() {}
-    
-    public func findAppInfo(appName: String, dataUUID: String) -> LCAppInfo? {
-        if let appInfo = findAppInfoFromSharedModel(appName: appName, dataUUID: dataUUID) {
-            return appInfo
+private enum AppInfoProvider {
+    // Prefer the container identity. Two installed apps can have the same display name.
+    static func find(_ name: String, uuid: String) -> LCAppInfo? {
+        let model = DataManager.shared.model
+        let installed = model.apps + model.hiddenApps
+        if let match = installed.first(where: { $0.appInfo.containers.contains { $0.folderName == uuid } }) {
+            return match.appInfo
         }
-        if let appInfo = findAppInfo(byUUID: dataUUID) {
-            return appInfo
+
+        let fm = FileManager.default
+        let group = LCSharedUtils.appGroupPath()
+        let documents = fm.urls(for: .documentDirectory, in: .userDomainMask).first
+        let roots = [group?.appendingPathComponent("LiveContainer/Data/Application"),
+                     group?.appendingPathComponent("Containers"),
+                     documents?.appendingPathComponent("Data/Application")]
+        for root in roots.compactMap({ $0 }) {
+            let url = root.appendingPathComponent(uuid).appendingPathComponent("LCAppInfo.plist")
+            if let path = NSDictionary(contentsOf: url)?["bundlePath"] as? String,
+               let info = LCAppInfo(bundlePath: path) { return info }
         }
-        return findAppInfo(byName: appName)
-    }
-    
-    public func findAppInfo(byUUID dataUUID: String) -> LCAppInfo? {
-        if let cachedInfo = cacheQueue.sync(execute: { infoCacheByUUID[dataUUID] }) {
-            return cachedInfo
+        if let match = installed.first(where: { $0.appInfo.displayName() == name }) {
+            return match.appInfo
         }
-        
-        guard let appGroupPath = LCSharedUtils.appGroupPath()?.path else { return nil }
-        
-        let searchPaths = [
-            "\(appGroupPath)/LiveContainer/Data/Application/\(dataUUID)/LCAppInfo.plist",
-            "\(appGroupPath)/Containers/\(dataUUID)/LCAppInfo.plist",
-            "\(FileManager.default.urls(for: .documentDirectory, in: .userDomainMask).first?.path ?? "")/Data/Application/\(dataUUID)/LCAppInfo.plist"
-        ]
-        
-        for path in searchPaths {
-            if FileManager.default.fileExists(atPath: path),
-               let appInfoDict = NSDictionary(contentsOfFile: path),
-               let bundlePath = appInfoDict["bundlePath"] as? String,
-               let appInfo = LCAppInfo(bundlePath: bundlePath) {
-                
-                cacheQueue.async(flags: .barrier) { self.infoCacheByUUID[dataUUID] = appInfo }
-                return appInfo
+        for root in [group?.appendingPathComponent("LiveContainer"), documents].compactMap({ $0 }) {
+            let dir = root.appendingPathComponent("Applications")
+            guard let urls = try? fm.contentsOfDirectory(at: dir, includingPropertiesForKeys: nil) else { continue }
+            for url in urls where url.pathExtension == "app" {
+                if let info = LCAppInfo(bundlePath: url.path), info.displayName() == name { return info }
             }
         }
         return nil
-    }
-
-    public func findAppInfo(byName appName: String) -> LCAppInfo? {
-        if let cachedInfo = cacheQueue.sync(execute: { infoCacheByName[appName] }) {
-            return cachedInfo
-        }
-
-        var searchPaths: [String] = []
-        if let appGroupPath = LCSharedUtils.appGroupPath()?.path {
-            searchPaths.append("\(appGroupPath)/LiveContainer/Applications")
-        }
-        if let docPath = FileManager.default.urls(for: .documentDirectory, in: .userDomainMask).first?.path {
-            searchPaths.append("\(docPath)/Applications")
-        }
-
-        for appsPath in searchPaths {
-            guard let appDirs = try? FileManager.default.contentsOfDirectory(atPath: appsPath) else { continue }
-            
-            for appDir in appDirs where appDir.hasSuffix(".app") {
-                if let appInfo = LCAppInfo(bundlePath: "\(appsPath)/\(appDir)"), appInfo.displayName() == appName {
-                    cacheQueue.async(flags: .barrier) { self.infoCacheByName[appName] = appInfo }
-                    return appInfo
-                }
-            }
-        }
-        return nil
-    }
-
-    private func findAppInfoFromSharedModel(appName: String, dataUUID: String) -> LCAppInfo? {
-        let allApps = DataManager.shared.model.apps + DataManager.shared.model.hiddenApps
-        
-        for appModel in allApps {
-            if appModel.appInfo.containers.contains(where: { $0.folderName == dataUUID }) {
-                return appModel.appInfo
-            }
-        }
-        
-        for appModel in allApps {
-            if appModel.appInfo.displayName() == appName {
-                return appModel.appInfo
-            }
-        }
-        return nil
-    }
-    
-    public func clearCache() {
-        cacheQueue.async(flags: .barrier) {
-            self.infoCacheByUUID.removeAll()
-            self.infoCacheByName.removeAll()
-        }
     }
 }
 
@@ -123,6 +60,28 @@ class AppInfoProvider {
         self.appInfo = appInfo
         self.view = view
         super.init()
+    }
+    // One request per running app and appearance, shared by prefetch, dock and switcher.
+    // Keep UI state on the main queue. Releasing the running app releases its icons.
+    private var icons: [Bool: UIImage] = [:]
+    private var pending: [Bool: [(UIImage?) -> Void]] = [:]
+
+    func loadIcon(dark: Bool, completion: @escaping (UIImage?) -> Void = { _ in }) {
+        if let icon = icons[dark] { completion(icon); return }
+        if pending[dark] != nil { pending[dark]?.append(completion); return }
+        guard let info = appInfo ?? AppInfoProvider.find(appName, uuid: appUUID) else {
+            completion(nil)
+            return
+        }
+        pending[dark] = [completion]
+        DispatchQueue.global(qos: .userInitiated).async { [weak self] in
+            let icon = info.iconIsDarkIcon(dark)
+            DispatchQueue.main.async { [weak self] in
+                guard let self else { return }
+                self.icons[dark] = icon
+                self.pending.removeValue(forKey: dark)?.forEach { $0(icon) }
+            }
+        }
     }
 }
 
@@ -309,12 +268,7 @@ class AppInfoProvider {
         return scene?.windows.first
     }
 
-    public var safeAreaInsets: UIEdgeInsets {
-        if #available(iOS 11.0, *) {
-            return keyWindow?.safeAreaInsets ?? .zero
-        }
-        return .zero
-    }
+    public var safeAreaInsets: UIEdgeInsets { keyWindow?.safeAreaInsets ?? .zero }
 
     private var safeAreaHeight: CGFloat {
         guard let window = keyWindow else { return UIScreen.main.bounds.height }
@@ -347,7 +301,6 @@ class AppInfoProvider {
 
     deinit {
         NotificationCenter.default.removeObserver(self)
-        NotificationCenter.default.removeObserver(self, name: UIDevice.orientationDidChangeNotification, object: nil)
         shakeMotionManager.stopDeviceMotionUpdates()
     }
 
@@ -1187,7 +1140,6 @@ class AppInfoProvider {
             quickSwitchImpact(0.85)
         }
         quickSwitchHomeArmed = armed
-        strip.setHomeFade(progress >= 1 ? CGFloat(fade) : 0)
         // Ann's fork (2026-12-07): while the column is
         // faded to gone (a home route armed), the
         // selection channel freezes. The fade used to be
@@ -1212,11 +1164,10 @@ class AppInfoProvider {
             else if fade < 0.15 { quickSwitchSelectionFrozen = false }
         }
         if !wasFrozen { quickSwitchRawPosition = raw }
-        if quickSwitchSelectionFrozen {
-            return
-        }
+        let selected = quickSwitchSelectionFrozen ? strip.position : clamped
+        strip.layoutItems(position: selected, homeFade: progress >= 1 ? CGFloat(fade) : 0)
+        guard !quickSwitchSelectionFrozen else { return }
         quickSwitchPosition = clamped
-        strip.layoutItems(position: clamped)
         let step = Int(clamped.rounded())
         // The tick (Ann 2026-12-07, her rule): vibrate
         // when the selection steps - one tick per
@@ -1298,7 +1249,7 @@ class AppInfoProvider {
         // either end of the column, or drag in past
         // half the screen, and release (see
         // updateQuickSwitch's arming).
-        let byUUID = Dictionary(uniqueKeysWithValues: apps.map { ($0.appUUID, $0) })
+        let byUUID = Dictionary(apps.map { ($0.appUUID, $0) }, uniquingKeysWith: { _, latest in latest })
         var orderedApps = appRecencyOrder.compactMap { byUUID[$0] }
         let seen = Set(orderedApps.map { $0.appUUID })
         orderedApps += apps.filter { !seen.contains($0.appUUID) }
@@ -1344,7 +1295,7 @@ class AppInfoProvider {
 
         let strip = LCDockQuickSwitchView(frame: parent.bounds)
         strip.autoresizingMask = [.flexibleWidth, .flexibleHeight]
-        strip.iconSize = dockWidth * 0.68
+        strip.iconSize = adaptiveIconSize
         strip.isOnRightSide = handle.isOnRightSide
         strip.items = stops.map { LCDockQuickSwitchView.Item(name: $0.name, icon: nil) }
         // The ribbon rides 30pt above the handle,
@@ -1362,24 +1313,9 @@ class AppInfoProvider {
         let halfSpan = strip.slotPitch * CGFloat(stops.count - 1) / 2
         strip.centerY = min(max(handle.center.y - 30, parent.safeAreaInsets.top + halfSpan),
                             parent.bounds.height - parent.safeAreaInsets.bottom - halfSpan)
-        // Icons: the dock's cache first (a running app
-        // has almost always rendered in the dock
-        // already); misses load the way the dock loads
-        // them and land when they land.
         let darkIcon = LCUtils.appGroupUserDefault.bool(forKey: "darkModeIcon")
         for (index, app) in orderedApps.enumerated() {
-            let cacheKey = "\(app.appName)_\(app.appUUID)"
-            if let icon = IconCacheManager.shared.getIcon(for: cacheKey) {
-                strip.setIcon(icon, at: index)
-            } else if let info = app.appInfo {
-                DispatchQueue.global(qos: .userInitiated).async {
-                    let icon = info.iconIsDarkIcon(darkIcon)
-                    if let icon { IconCacheManager.shared.setIcon(icon, for: cacheKey) }
-                    DispatchQueue.main.async { [weak strip] in
-                        strip?.setIcon(icon, at: index)
-                    }
-                }
-            }
+            app.loadIcon(dark: darkIcon) { [weak strip] icon in strip?.setIcon(icon, at: index) }
         }
         parent.addSubview(strip)
         parent.bringSubviewToFront(handle)
@@ -1476,76 +1412,46 @@ class AppInfoProvider {
 
     private func dismissQuickSwitch() {
         clearQuickSwitchPreDim()
-        guard let strip = quickSwitchView else { return }
-        quickSwitchView = nil
-        let dim = quickSwitchDim
-        quickSwitchDim = nil
-        let dimAnimator = quickSwitchDimAnimator
-        quickSwitchDimAnimator = nil
-        quickSwitchStops = []
-        quickSwitchHomeArmed = false
-        quickSwitchSelectionFrozen = false
-        quickSwitchPastInward = false
-        quickSwitchSelectionFeedback = nil
-        let handle = hiddenHandle
-        UIView.animate(withDuration: 0.18, animations: {
-            strip.setReveal(0)
-            dim?.alpha = 0
-            // The handle fades back in as the ribbon
-            // retreats (Ann 2026-12-06).
-            handle?.alpha = 0.85
-        }, completion: { _ in
-            strip.removeFromSuperview()
-            dimAnimator?.stopAnimation(true)
-            dim?.removeFromSuperview()
-        })
+        finishQuickSwitch(velocity: nil)
     }
 
-    /// The uncommitted end of a pull (released short, or
-    /// the drag converted to a move): the ribbon springs
-    /// back into the edge carrying the finger's own
-    /// speed, so the retreat continues the motion
-    /// instead of restarting from a standstill (Ann
-    /// 2026-11-30: the joins must be smooth).
     private func settleQuickSwitch(inwardVelocity: CGFloat) {
+        finishQuickSwitch(velocity: inwardVelocity)
+    }
+
+    private func finishQuickSwitch(velocity: CGFloat?) {
         guard let strip = quickSwitchView else { return }
-        quickSwitchView = nil
         let dim = quickSwitchDim
+        let animator = quickSwitchDimAnimator
+        let handle = hiddenHandle
+        quickSwitchView = nil
         quickSwitchDim = nil
-        let dimAnimator = quickSwitchDimAnimator
         quickSwitchDimAnimator = nil
         quickSwitchStops = []
         quickSwitchHomeArmed = false
         quickSwitchSelectionFrozen = false
         quickSwitchPastInward = false
         quickSwitchSelectionFeedback = nil
-        let progress = strip.revealProgress
-        guard progress > 0.01 else {
+        let cleanup: (Bool) -> Void = { _ in
             strip.removeFromSuperview()
-            dimAnimator?.stopAnimation(true)
+            animator?.stopAnimation(true)
             dim?.removeFromSuperview()
-            return
         }
-        // Spring velocity in the animator's units (full
-        // distance per second): the finger's progress
-        // speed, signed toward closing, over the
-        // distance left to close.
-        let closingSpeed = -inwardVelocity / quickSwitchPullTravel
-        let springVelocity = min(max(closingSpeed / progress, -3), 3)
-        let handle = hiddenHandle
-        UIView.animate(withDuration: 0.22, delay: 0, usingSpringWithDamping: 0.85,
-                       initialSpringVelocity: springVelocity,
-                       options: [.beginFromCurrentState, .allowUserInteraction], animations: {
+        let changes: () -> Void = {
             strip.setReveal(0)
             dim?.alpha = 0
-            // The handle fades back in with the
-            // retreat (Ann 2026-12-06).
             handle?.alpha = 0.85
-        }, completion: { _ in
-            strip.removeFromSuperview()
-            dimAnimator?.stopAnimation(true)
-            dim?.removeFromSuperview()
-        })
+        }
+        guard let velocity else {
+            UIView.animate(withDuration: 0.18, animations: changes, completion: cleanup)
+            return
+        }
+        guard strip.revealProgress > 0.01 else { changes(); cleanup(true); return }
+        let speed = -velocity / quickSwitchPullTravel / strip.revealProgress
+        UIView.animate(withDuration: 0.22, delay: 0, usingSpringWithDamping: 0.85,
+                       initialSpringVelocity: min(max(speed, -3), 3),
+                       options: [.beginFromCurrentState, .allowUserInteraction],
+                       animations: changes, completion: cleanup)
     }
 
     private func syncHiddenHandle(dockFrame: CGRect, isOnRightSide: Bool) {
@@ -1754,37 +1660,15 @@ class AppInfoProvider {
     // MARK: - Frame Calculation Helpers
 
     func calculateTargetX(isDockHidden: Bool, isOnRightSide: Bool, dockWidth: CGFloat, screenWidth: CGFloat) -> CGFloat {
-
-        let safeInsets = self.safeAreaInsets
-        var ans : CGFloat
+        if isDockHidden { return isOnRightSide ? screenWidth + 2 : -dockWidth - 2 }
+        let orientation = hostingController?.view.window?.windowScene?.interfaceOrientation
         if isOnRightSide {
-            ans = screenWidth - dockWidth
-            if self.hostingController?.view.window?.windowScene?.interfaceOrientation == UIInterfaceOrientation.landscapeLeft {
-                ans -= safeInsets.right
-            }
-
-            if isDockHidden {
-                // Fully out (Ann 2026-11-25): a hidden dock no
-                // longer leaves a sliver of itself behind — the
-                // handle (see LCHiddenDockHandleView) is what
-                // stays on the edge instead.
-                ans += dockWidth + 2
-            }
-        } else {
-            ans = 0
-            if self.hostingController?.view.window?.windowScene?.interfaceOrientation == UIInterfaceOrientation.landscapeRight {
-                ans += safeInsets.left
-            }
-            if isDockHidden {
-                ans -= dockWidth + 2
-            }
+            return screenWidth - dockWidth - (orientation == .landscapeLeft ? safeAreaInsets.right : 0)
         }
-
-        return ans;
-
+        return orientation == .landscapeRight ? safeAreaInsets.left : 0
     }
 
-    private func calculateTargetY(for currentFrame: CGRect, dockHeight: CGFloat, screenHeight: CGFloat) -> CGFloat {
+    func calculateTargetY(for currentFrame: CGRect, dockHeight: CGFloat, screenHeight: CGFloat) -> CGFloat {
         let safeAreaMinY = self.safeAreaInsets.top + Constants.dockVerticalMargin
         let safeAreaMaxY = screenHeight - self.safeAreaInsets.bottom - dockHeight - Constants.dockVerticalMargin
         
@@ -1845,16 +1729,13 @@ class AppInfoProvider {
     }
     
     @objc public func addRunningApp(_ appName: String, appUUID: String, view: UIView?) {
-        let appInfo = AppInfoProvider.shared.findAppInfo(appName: appName, dataUUID: appUUID)
-        addRunningAppWithInfo(appInfo, appUUID: appUUID, view: view)
+        enqueueApp(nil, name: appName, uuid: appUUID, view: view)
     }
     
     @objc public func removeRunningApp(_ appUUID: String) {
-        guard isDockEnabled() else { return }
-        
         DispatchQueue.main.async {
             self.apps.removeAll { $0.appUUID == appUUID }
-
+            self.appRecencyOrder.removeAll { $0 == appUUID }
             if self.apps.isEmpty {
                 self.hideDock()
             } else if self.isVisible {
@@ -2084,57 +1965,19 @@ class AppInfoProvider {
         hostingController.view.frame = newFrame
     }
 
-    // Check if gesture is for cross-screen movement (left to right or vice versa)
-    func isPositionChangeGesture(for originalFrame: CGRect, translation: CGSize) -> Bool {
-        let horizontalDistance = abs(translation.width)
-        let verticalDistance = abs(translation.height)
-
-        guard !self.isDockHidden, horizontalDistance > verticalDistance else {
-            return false
-        }
-        
-        guard let screenWidth = keyWindow?.bounds.width else { return false }
-        let isOnRightSide = originalFrame.origin.x > screenWidth / 2
-        
-        let isMovingToOtherSide = (isOnRightSide && translation.width < 0) || (!isOnRightSide && translation.width > 0)
-        guard isMovingToOtherSide else { return false }
-        
-        let draggedX = originalFrame.origin.x + translation.width
-        let screenCenter = screenWidth / 2
-        
-        if isOnRightSide {
-            return draggedX < screenCenter
-        } else {
-            return (draggedX + originalFrame.width) > screenCenter
-        }
-    }
     
     // Find and bring corresponding multitask view to front. When the
     // caller knows which icon was tapped (dock icon, banner),
     // it passes that icon's frame in window coordinates and the window
     // grows out of it, iOS-style (Ann 2026-11-23).
     func bringMultitaskViewToFront(uuid: String, from sourceRect: CGRect? = nil) -> Bool {
-        guard let windowScene = UIApplication.shared.connectedScenes.first as? UIWindowScene else {
-            return false
-        }
-
-        for window in windowScene.windows {
-            if let targetView = findMultitaskView(in: window, withUUID: uuid) {
-                passURLSchemeToView(targetView)
-                animateViewAppearance(targetView, from: sourceRect, in: window)
-                // Every reopen path funnels through here (home
-                // grid, banner, dock icon, previous-app jump):
-                // re-derive the window's scrim from the dock's
-                // current state at the moment it appears, so a
-                // scrim left over from an earlier expanded phase
-                // can never ride back in with it (Ann 2026-11-24).
-                syncTapOutsideScrim()
-                updateStatusBarFix()
-                return true
-            }
-        }
-
-        return false
+        guard let target = apps.first(where: { $0.appUUID == uuid })?.view,
+              let window = target.window else { return false }
+        passURLSchemeToView(target)
+        animateViewAppearance(target, from: sourceRect, in: window)
+        syncTapOutsideScrim()
+        updateStatusBarFix()
+        return true
     }
 
     private func passURLSchemeToView(_ view: UIView) {
@@ -2223,54 +2066,21 @@ class AppInfoProvider {
         }
     }
     
-    // Recursively find multitask view
-    private func findMultitaskView(in view: UIView, withUUID uuid: String) -> UIView? {
-        apps.first { $0.appUUID == uuid }?.view
-    }
-    
-    // Get view's dataUUID property through reflection
-    private func getDataUUID(from view: UIView) -> String? {
-        let mirror = Mirror(reflecting: view)
-        
-        if let child = (mirror.children.first { $0.label == "dataUUID" })?.value as? String {
-            return child
-        }
-        
-        if view.responds(to: NSSelectorFromString("dataUUID")) {
-            return view.value(forKey: "dataUUID") as? String
-        }
-        
-        return nil
-    }
-    
     @objc public func addRunningAppWithInfo(_ appInfo: LCAppInfo?, appUUID: String, view: UIView?) {
-        guard isDockEnabled() else { return }
-        
-        if apps.contains(where: { $0.appUUID == appUUID }) {
-            return
-        }
-        
-        let appName = appInfo?.displayName() ?? "Unknown App"
-        let appModel = DockAppModel(appName: appName, appUUID: appUUID, appInfo: appInfo, view: view)
-        
+        enqueueApp(appInfo, name: nil, uuid: appUUID, view: view)
+    }
+
+    private func enqueueApp(_ info: LCAppInfo?, name: String?, uuid: String, view: UIView?) {
         DispatchQueue.main.async {
-            self.apps.append(appModel)
-
-            // Warm the icon cache while the app is
-            // starting anyway: a dock that finds every
-            // icon already cached never flashes a
-            // blank stop (Ann 2026-11-30). Same key
-            // and recipe the dock itself uses.
-            let cacheKey = "\(appName)_\(appUUID)"
-            if IconCacheManager.shared.getIcon(for: cacheKey) == nil, let appInfo {
-                let darkIcon = LCUtils.appGroupUserDefault.bool(forKey: "darkModeIcon")
-                DispatchQueue.global(qos: .userInitiated).async {
-                    if let icon = appInfo.iconIsDarkIcon(darkIcon) {
-                        IconCacheManager.shared.setIcon(icon, for: cacheKey)
-                    }
-                }
-            }
-
+            guard self.isDockEnabled() else { return }
+            // Test and mutate on the same queue, including rapid close/reopen.
+            let index = self.apps.firstIndex { $0.appUUID == uuid }
+            if let index, view == nil || self.apps[index].view === view { return }
+            let resolved = info ?? name.flatMap { AppInfoProvider.find($0, uuid: uuid) }
+            let app = DockAppModel(appName: resolved?.displayName() ?? name ?? "Unknown App",
+                                   appUUID: uuid, appInfo: resolved, view: view)
+            if let index { self.apps[index] = app } else { self.apps.append(app) }
+            app.loadIcon(dark: LCUtils.appGroupUserDefault.bool(forKey: "darkModeIcon"))
             if self.apps.count == 1 {
                 self.showDock()
             } else if self.isVisible {
@@ -2836,7 +2646,7 @@ final class LCSingleTaskHandleKeeper: NSObject {
 public struct MultitaskDockSwiftView: View {
     @EnvironmentObject var dockManager: MultitaskDockManager
     @State private var dragOffset = CGSize.zero
-    @State private var isMoving: Bool = false
+    @State private var snapGeneration = 0
     @State private var homeLongPressTriggered = false
     @State private var showCloseAllConfirm = false
 
@@ -3027,21 +2837,7 @@ public struct MultitaskDockSwiftView: View {
         .gesture(
             DragGesture(minimumDistance: 8)
             .onChanged { value in
-                self.isMoving = true
-                // The drag only moves the dock (Ann 2026-11-25,
-                // later: the finger-scrubbed squeeze that shared
-                // this drag is deleted). The first 8pt belong
-                // to the tap: at minimumDistance 0 this drag
-                // recognized on the first jitter and cancelled
-                // the icons' UIKit touch tracking mid-tap, so
-                // switching apps from the expanded dock only
-                // landed after several tries (Ann 2026-11-26) —
-                // the same theft killed the orb's tap and long
-                // press on 2026-11-25. The dead zone is
-                // subtracted from the translation, so once the
-                // drag does engage the dock tracks the finger
-                // 1:1 with no lump, and the release snaps it
-                // back to its edge (the Weizhu bead's model).
+                snapGeneration &+= 1
                 let translation = value.translation
                 let distance = hypot(translation.width, translation.height)
                 if distance > 8 {
@@ -3052,89 +2848,28 @@ public struct MultitaskDockSwiftView: View {
                 }
             }
             .onEnded { value in
-                guard let screenBounds = dockManager.keyWindow?.bounds else {
-                    self.dragOffset = .zero
-                    self.isMoving = false
+                guard let window = dockManager.keyWindow,
+                      let frame = dockManager.hostingController?.view.frame else {
+                    dragOffset = .zero
                     return
                 }
-                self.isMoving = true
-
-                let hcFrame = dockManager.hostingController?.view.frame ?? .zero
-                
-                let currentPhysicalFrame = hcFrame.offsetBy(dx: self.dragOffset.width, dy: self.dragOffset.height)
-                
-                if dockManager.isPositionChangeGesture(for: hcFrame, translation: value.translation) {
-                    let targetX = dockManager.calculateTargetX(isDockHidden: dockManager.isDockHidden, isOnRightSide: currentPhysicalFrame.midX > screenBounds.width / 2, dockWidth: dockManager.dockWidth, screenWidth: screenBounds.width)
-                    
-                    let safeAreaInsets = dockManager.safeAreaInsets
-                    let dockVerticalMargin = MultitaskDockManager.Constants.dockVerticalMargin
-                    let minY = safeAreaInsets.top + dockVerticalMargin
-                    let maxY = screenBounds.height - safeAreaInsets.bottom - currentPhysicalFrame.height - dockVerticalMargin
-                    let targetY = max(minY, min(maxY, currentPhysicalFrame.origin.y))
-                    
-                    let finalPhysicalPosition = CGPoint(x: targetX, y: targetY)
-                    
-                    let newOffset = CGSize(
-                        width: finalPhysicalPosition.x - hcFrame.origin.x,
-                        height: finalPhysicalPosition.y - hcFrame.origin.y
-                    )
-                    
-                    let animationDuration = MultitaskDockManager.Constants.longAnimationDuration
-
-                    // The magnetic snap (Ann 2026-11-25: clean
-                    // and crisp, Weizhu's orb snap as the
-                    // reference — its 0.34s / 0.78 damping,
-                    // taken a touch firmer): a short, nearly
-                    // critically damped spring, no float, no
-                    // wobble. The frame bake below keeps the
-                    // old longer deadline so it lands after
-                    // the spring's visible life.
-                    withAnimation(.spring(response: 0.34, dampingFraction: 0.85)) {
-                        self.dragOffset = newOffset
+                let bounds = window.bounds
+                let dragged = frame.offsetBy(dx: dragOffset.width, dy: dragOffset.height)
+                let horizontal = abs(value.translation.width) > abs(value.translation.height)
+                let right = (horizontal ? dragged : frame).midX > bounds.midX
+                let x = dockManager.calculateTargetX(isDockHidden: dockManager.isDockHidden,
+                    isOnRightSide: right, dockWidth: frame.width, screenWidth: bounds.width)
+                let y = dockManager.calculateTargetY(for: dragged, dockHeight: frame.height, screenHeight: bounds.height)
+                let offset = CGSize(width: x - frame.minX, height: y - frame.minY)
+                snapGeneration &+= 1
+                let generation = snapGeneration
+                withAnimation(.spring(response: 0.34, dampingFraction: 0.85)) { dragOffset = offset }
+                DispatchQueue.main.asyncAfter(deadline: .now() + MultitaskDockManager.Constants.longAnimationDuration) {
+                    guard generation == snapGeneration else { return }
+                    if window.bounds == bounds, dockManager.hostingController?.view.frame == frame {
+                        dockManager.updateFrameAfterAnimation(finalOffset: offset)
                     }
-                    
-                    DispatchQueue.main.asyncAfter(deadline: .now() + animationDuration) {
-                        dockManager.updateFrameAfterAnimation(finalOffset: newOffset)
-                        
-                        self.dragOffset = .zero
-                        
-                        self.isMoving = false
-                    }
-                    return
-                }
-                
-                let safeAreaInsets = dockManager.safeAreaInsets
-                let dockVerticalMargin = MultitaskDockManager.Constants.dockVerticalMargin
-                let minY = safeAreaInsets.top + dockVerticalMargin
-                let maxY = screenBounds.height - safeAreaInsets.bottom - currentPhysicalFrame.height - dockVerticalMargin
-                let targetY = max(minY, min(maxY, currentPhysicalFrame.origin.y))
-                
-                let targetX: CGFloat
-
-                let isOnRightSide = hcFrame.origin.x > screenBounds.width / 2
-                targetX = dockManager.calculateTargetX(isDockHidden: dockManager.isDockHidden, isOnRightSide: isOnRightSide, dockWidth: currentPhysicalFrame.width, screenWidth: screenBounds.width)
-                
-                let finalPhysicalPosition = CGPoint(x: targetX, y: targetY)
-                
-                let newOffset = CGSize(
-                    width: finalPhysicalPosition.x - hcFrame.origin.x,
-                    height: finalPhysicalPosition.y - hcFrame.origin.y
-                )
-                
-                let animationDuration = MultitaskDockManager.Constants.longAnimationDuration
-
-                // Same magnetic snap as the position-change
-                // branch above.
-                withAnimation(.spring(response: 0.34, dampingFraction: 0.85)) {
-                    self.dragOffset = newOffset
-                }
-                
-                DispatchQueue.main.asyncAfter(deadline: .now() + animationDuration) {
-                    dockManager.updateFrameAfterAnimation(finalOffset: newOffset)
-                    
-                    self.dragOffset = .zero
-                    
-                    self.isMoving = false
+                    dragOffset = .zero
                 }
             }
         )
@@ -3174,32 +2909,6 @@ struct HomeButtonView: View {
     }
 }
 
-// MARK: - Icon Cache Manager
-class IconCacheManager {
-    static let shared = IconCacheManager()
-    private var cache: [String: UIImage] = [:]
-    private let cacheQueue = DispatchQueue(label: "icon.cache.queue", attributes: .concurrent)
-    
-    private init() {}
-    
-    func getIcon(for key: String) -> UIImage? {
-        return cacheQueue.sync {
-            return cache[key]
-        }
-    }
-    
-    func setIcon(_ icon: UIImage, for key: String) {
-        cacheQueue.async(flags: .barrier) {
-            self.cache[key] = icon
-        }
-    }
-    
-    func clearCache() {
-        cacheQueue.async(flags: .barrier) {
-            self.cache.removeAll()
-        }
-    }
-}
 // MARK: - Front App Marker
 /// Breathing green dot on the icon of the app currently in front,
 /// ported from Weizhu's running light (FMMakeRunningLight): a solid
@@ -3319,9 +3028,8 @@ struct AppIconView: View {
         .scaleEffect(isPressed ? 1.15 : 1.0)
         .animation(.easeInOut(duration: 0.1), value: isPressed)
         .animation(.easeInOut(duration: MultitaskDockManager.Constants.standardAnimationDuration), value: dockManager.settingsChanged)
-        .onAppear {
-            loadAppIcon()
-        }
+        .onAppear { loadAppIcon() }
+        .onChange(of: darkModeIcon) { _ in loadAppIcon() }
         // Long-press closes the app, through the very same path as the
         // red X (terminateApp closes the window without the exit
         // animation), with a medium haptic when it fires. Simultaneous,
@@ -3365,32 +3073,11 @@ struct AppIconView: View {
     }
 
     private func loadAppIcon() {
-        let cacheKey = "\(app.appName)_\(app.appUUID)"
-        
-        if let cachedIcon = IconCacheManager.shared.getIcon(for: cacheKey) {
-            self.appIcon = cachedIcon
-            self.isLoading = false
-            return
-        }
-        
-        DispatchQueue.global(qos: .userInitiated).async {
-            var finalIcon: UIImage?
-            
-            if let appInfo = self.app.appInfo {
-                finalIcon = appInfo.iconIsDarkIcon(darkModeIcon)
-            } else {
-                if let foundAppInfo = AppInfoProvider.shared.findAppInfo(appName: self.app.appName, dataUUID: self.app.appUUID) {
-                    finalIcon = foundAppInfo.iconIsDarkIcon(darkModeIcon)
-                }
-            }
-            
-            DispatchQueue.main.async {
-                self.isLoading = false
-                if let icon = finalIcon {
-                    self.appIcon = icon
-                    IconCacheManager.shared.setIcon(icon, for: cacheKey)
-                }
-            }
+        let dark = darkModeIcon
+        app.loadIcon(dark: dark) { icon in
+            guard dark == darkModeIcon else { return }
+            appIcon = icon
+            isLoading = false
         }
     }
 }
@@ -4302,7 +3989,7 @@ private final class LCHiddenDockHandleView: UIView, UIGestureRecognizerDelegate 
 private final class LCDockQuickSwitchView: UIView {
     struct Item {
         let name: String
-        var icon: UIImage?
+        let icon: UIImage?
     }
 
     var items: [Item] = [] {
@@ -4329,6 +4016,7 @@ private final class LCDockQuickSwitchView: UIView {
     private let nameChip = UIView()
     private let nameLabel = UILabel()
     private var itemViews: [UIView] = []
+    private var imageViews: [UIImageView] = []
     private var lastNamedIndex = -1
 
     /// The current scroll position, in stop units: the
@@ -4380,7 +4068,8 @@ private final class LCDockQuickSwitchView: UIView {
 
     private func rebuildItemViews() {
         itemViews.forEach { $0.removeFromSuperview() }
-        itemViews = items.map { _ in
+        imageViews.removeAll(keepingCapacity: true)
+        itemViews = items.map { item in
             let container = UIView()
             // The dock icons' own shadow.
             container.layer.shadowColor = UIColor.black.cgColor
@@ -4391,6 +4080,8 @@ private final class LCDockQuickSwitchView: UIView {
             imageView.contentMode = .scaleAspectFill
             imageView.clipsToBounds = true
             imageView.backgroundColor = UIColor.gray.withAlphaComponent(0.3)
+            imageView.image = item.icon
+            imageViews.append(imageView)
             container.addSubview(imageView)
             addSubview(container)
             return container
@@ -4424,22 +4115,9 @@ private final class LCDockQuickSwitchView: UIView {
         glassBlock.transform = CGAffineTransform(scaleX: pop, y: pop)
     }
 
-    /// The home routes' fade (Ann 2026-12-06): as the
-    /// drag pushes past an arm line, the whole column —
-    /// icons, lens and name chip — fades toward gone.
-    /// layoutItems applies it on every pass, so it can
-    /// ride the finger in both directions.
-    private var homeFade: CGFloat = 0
-
-    func setHomeFade(_ fade: CGFloat) {
-        homeFade = min(max(fade, 0), 1)
-        layoutItems(position: position)
-    }
-
     func setIcon(_ icon: UIImage?, at index: Int) {
-        guard items.indices.contains(index) else { return }
-        items[index].icon = icon
-        layoutItems(position: position)
+        guard imageViews.indices.contains(index) else { return }
+        imageViews[index].image = icon
     }
 
     /// The slot pitch: the design pitch (0.92 of the icon
@@ -4450,7 +4128,7 @@ private final class LCDockQuickSwitchView: UIView {
     /// manager gears the finger by this same pitch.
     var slotPitch: CGFloat {
         let count = max(items.count, 1)
-        return min(iconSize * 0.92, (bounds.height - 48) / CGFloat(count))
+        return max(1, min(iconSize * 0.92, (bounds.height - 48) / CGFloat(count)))
     }
 
     /// The icon size the current pitch leaves room for:
@@ -4467,7 +4145,8 @@ private final class LCDockQuickSwitchView: UIView {
     /// functions of the distance from the glass's
     /// position, so the wave follows the finger over a
     /// still column.
-    func layoutItems(position newPosition: Double) {
+    func layoutItems(position newPosition: Double, homeFade: CGFloat = 0) {
+        guard !items.isEmpty, newPosition.isFinite else { return }
         position = newPosition
         // The stops sit close enough to overlap: the
         // magnified centre covers its neighbours'
@@ -4506,16 +4185,13 @@ private final class LCDockQuickSwitchView: UIView {
             // it are gone) — modulo the home routes'
             // fade, which takes the whole column at once.
             container.alpha = 1 - homeFade
-            container.isHidden = false
             // Overlapping stops stack by closeness:
             // the nearer the centre, the higher the
             // card.
             container.layer.zPosition = -CGFloat(abs(d))
-            if let imageView = container.subviews.first as? UIImageView {
-                imageView.frame = container.bounds
-                imageView.layer.cornerRadius = size * 0.2667
-                imageView.image = items[index].icon
-            }
+            let imageView = imageViews[index]
+            imageView.frame = container.bounds
+            imageView.layer.cornerRadius = size * 0.2667
         }
         // The lens pads the stop under it: the biggest
         // icon plus a margin all round, at the arc's
@@ -4550,20 +4226,18 @@ private final class LCDockQuickSwitchView: UIView {
         }
         // The name follows the nearest stop, changing
         // only when the highlight steps.
-        let nearest = Int(newPosition.rounded())
-        if nearest != lastNamedIndex, items.indices.contains(nearest) {
+        let nearest = Int(min(max(newPosition.rounded(), 0), Double(items.count - 1)))
+        if nearest != lastNamedIndex {
             lastNamedIndex = nearest
             nameLabel.text = items[nearest].name
             nameLabel.sizeToFit()
-            let chipWidth = nameLabel.bounds.width + 16
-            let chipHeight: CGFloat = 26
-            nameChip.bounds = CGRect(x: 0, y: 0, width: chipWidth, height: chipHeight)
-            nameChip.center = CGPoint(
-                x: isOnRightSide
-                    ? glassBlock.frame.minX - 10 - chipWidth / 2
-                    : glassBlock.frame.maxX + 10 + chipWidth / 2,
-                y: glassBlock.center.y)
-            nameLabel.center = CGPoint(x: chipWidth / 2, y: chipHeight / 2)
         }
+        let anchorX = isOnRightSide ? glassBlock.frame.minX - 10 : glassBlock.frame.maxX + 10
+        let room = (isOnRightSide ? anchorX : bounds.width - anchorX) - 8
+        nameChip.isHidden = room < 32
+        let textWidth = min(max(0, room - 16), ceil(nameLabel.intrinsicContentSize.width))
+        nameLabel.frame = CGRect(x: 8, y: 0, width: textWidth, height: 26)
+        let x = isOnRightSide ? anchorX - textWidth - 16 : anchorX
+        nameChip.frame = CGRect(x: x, y: glassBlock.center.y - 13, width: textWidth + 16, height: 26)
     }
 }

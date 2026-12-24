@@ -248,6 +248,18 @@ static void *getAppEntryPoint(void *handle) {
     return (void *)header + entryoff;
 }
 
+static NSString *LCMissingCertificateMessage(NSString *process) {
+    BOOL shared = LCSharedUtils.appGroupPath != nil;
+    BOOL chinese = [NSLocale.preferredLanguages.firstObject hasPrefix:@"zh"];
+    NSString *detail;
+    if (chinese) {
+        detail = shared ? @"未读到免 JIT 证书密码。" : @"无法访问共享应用组，也未读到免 JIT 证书密码。";
+        return [NSString stringWithFormat:@"%@：%@\n请打开「设置 → 免 JIT 模式诊断」。若普通启动成功，请检查 LiveProcess 扩展和主程序是否保留相同应用组。", process, detail];
+    }
+    detail = shared ? @"JIT-Less certificate password unavailable." : @"App Group inaccessible and JIT-Less certificate password unavailable.";
+    return [NSString stringWithFormat:@"%@: %@\nOpen Settings → JIT-Less Mode Diagnose. If normal launch works, check that LiveProcess and the host share the same App Group.", process, detail];
+}
+
 NSString *LCRunGuestExtension(NSDictionary *request, int argc, char *argv[], char *envp[], char *apple[]) {
     lcMainBundle = NSBundle.mainBundle;
     lcUserDefaults = NSUserDefaults.standardUserDefaults;
@@ -296,7 +308,7 @@ NSString *LCRunGuestExtension(NSDictionary *request, int argc, char *argv[], cha
     if (!LCSharedUtils.certificatePassword && !isSideStore) {
 #if !TARGET_OS_SIMULATOR
         if(@available(iOS 26.0 ,*))  {
-            return @"JITLess mode is required since iOS 26. Please set it up in settings. \nPlease go to LiveContainer settings -> tap \"Import Certificate from SideStore\" / \"Import Certificate\"";
+            return LCMissingCertificateMessage(@"Guest Extension");
         }
 #endif
         if (checkJITEnabled()) init_bypassDyldLibValidation();
@@ -337,7 +349,7 @@ static NSString* invokeAppMain(NSString *selectedApp, NSString *selectedContaine
     if (!LCSharedUtils.certificatePassword && !isSideStore) {
 #if !TARGET_OS_SIMULATOR
         if(@available(iOS 26.0 ,*))  {
-            return @"JITLess mode is required since iOS 26. Please set it up in settings. \nPlease go to LiveContainer settings -> tap \"Import Certificate from SideStore\" / \"Import Certificate\"";
+            return LCMissingCertificateMessage(isLiveProcess ? @"LiveProcess" : @"Sube LC");
         }
 #endif
         // First of all, let's check if we have JIT

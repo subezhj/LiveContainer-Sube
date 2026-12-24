@@ -160,6 +160,8 @@ struct LCEntitlementView : View {
 }
 
 struct LCJITLessDiagnoseView : View {
+    @State private var groupCheck = ""
+    @State private var validationID = UUID()
     @State var loaded = false
     @State var appGroupId = "Unknown"
     @State var appGroupIdColor : Color = .gray
@@ -237,6 +239,7 @@ struct LCJITLessDiagnoseView : View {
                         } label: {
                             Text("LiveProcess Entitlements".loc)
                         }
+                        Text(groupCheck).font(.footnote).foregroundStyle(.secondary)
                     }
                 }
                     
@@ -318,6 +321,9 @@ struct LCJITLessDiagnoseView : View {
 
             }
             .navigationTitle("lc.settings.jitlessDiagnose".loc)
+            .onReceive(NotificationCenter.default.publisher(for: UIApplication.didBecomeActiveNotification)) { _ in
+                onAppear()
+            }
             .navigationBarTitleDisplayMode(.inline)
             .toolbar {
                 ToolbarItem(placement: .topBarTrailing) {
@@ -347,17 +353,36 @@ struct LCJITLessDiagnoseView : View {
 
     }
     
-    func onAppear() {
-        
-        let task = SecTaskCreateFromSelf(nil)
-        guard let value = SecTaskCopyValueForEntitlement(task, "com.apple.developer.team-identifier" as CFString, nil), let teamId = value.takeRetainedValue() as? String else {
-            errorInfo = "Failed to read com.apple.developer.team-identifier"
-            errorShow = true
-            return
+    // Compare declarations only. An extension's runtime access cannot be tested by the host.
+    private func checkExtensionGroup() -> String {
+        guard let url = Bundle.main.builtInPlugInsURL?.appendingPathComponent("LiveProcess.appex/LiveProcess"),
+              FileManager.default.fileExists(atPath: url.path) else {
+            return "未安装 LiveProcess。请在签名时保留多任务扩展。"
         }
-        expectedTeamId = teamId
+        guard appGroupAccessible else { return "主程序无法访问应用组，请检查重签时保留的 App Groups。" }
+        guard let xml = getExecutableEntitlementXML(url.path),
+              let values = try? PropertyListSerialization.propertyList(from: Data(xml.utf8), format: nil) as? [String: Any] else {
+            return "无法读取 LiveProcess 的签名权限，暂时无法比较应用组。"
+        }
+        let groups = values["com.apple.security.application-groups"] as? [String] ?? []
+        guard groups.contains(appGroupId) else {
+            return "LiveProcess 未声明主程序正在使用的应用组。请使用同一签名团队，保留扩展及共享 App Groups 后重签。"
+        }
+        return "LiveProcess 声明了主程序使用的应用组。下方测试只验证主程序，扩展实际访问仍需多任务启动验证。"
+    }
+
+    func onAppear() {
+        defer { loaded = true }
+        validationID = UUID()
+        certLastUpdateDateStr = nil
+        certTeamId = nil
+        certificateValidateUntil = nil
+        certificateStatus = 2
+        expectedTeamId = nil
+        let teamId = LCSharedUtils.teamIdentifier() ?? ""
+        if !teamId.isEmpty { expectedTeamId = teamId }
         
-        if let fetchedAppGroupId = LCSharedUtils.appGroupID() {
+        if let fetchedAppGroupId = LCSharedUtils.appGroupID(), fetchedAppGroupId != "Unknown" {
             appGroupId = fetchedAppGroupId
             if UserDefaults.sideStoreExist() {
                 if fetchedAppGroupId == "group.com.SideStore.SideStore." + teamId {
@@ -375,6 +400,7 @@ struct LCJITLessDiagnoseView : View {
         
         store = LCUtils.store()
         appGroupAccessible = LCSharedUtils.appGroupPath() != nil
+        if sharedModel.multiLCStatus == 0 { groupCheck = checkExtensionGroup() }
         certificateDataFound = LCUtils.certificateData() != nil
         certificatePasswordFound = LCSharedUtils.certificatePassword() != nil
         if let lastUpdateDate = LCUtils.appGroupUserDefault.object(forKey: "LCCertificateUpdateDate") as? Date {
@@ -383,15 +409,13 @@ struct LCJITLessDiagnoseView : View {
             formatter1.timeStyle = .medium
             certLastUpdateDateStr = formatter1.string(from: lastUpdateDate)
         }
-        if certificateDataFound {
+        if certificateDataFound && certificatePasswordFound {
             validateCertificate()
         }
-
-        loaded = true
     }
     
     func testJITLessMode() {
-        if !certificateDataFound {
+        if LCUtils.certificateData() == nil || LCSharedUtils.certificatePassword() == nil {
             errorInfo = "lc.settings.error.certNotImported".loc
             errorShow = true
             return;
@@ -400,7 +424,7 @@ struct LCJITLessDiagnoseView : View {
         isJITLessTestInProgress = true
         LCUtils.validateJITLessSetup { success, error in
             if success {
-                successInfo = "lc.jitlessSetup.success".loc
+                successInfo = "lc.jitlessSetup.success".loc + (groupCheck.isEmpty ? "" : "\n\n" + groupCheck)
                 successShow = true
             } else {
                 errorInfo = "lc.jitlessSetup.error.testLibLoadFailed %@ %@ %@".localizeWithFormat(storeName, storeName, storeName) + "\n" + (error?.localizedDescription ?? "")
@@ -416,10 +440,12 @@ struct LCJITLessDiagnoseView : View {
     }
     
     func validateCertificate() {
+        let current = validationID
         certificateStatus = -1
         certificateValidateUntil = nil
         certTeamId = nil
         LCUtils.validateCertificate { status, date, ou, error in
+            guard validationID == current else { return }
             certificateStatus = Int(status)
             if let date {
                 let formatter = DateFormatter()

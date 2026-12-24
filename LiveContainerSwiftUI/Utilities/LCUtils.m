@@ -221,38 +221,25 @@
 }
 
 + (void)validateJITLessSetupWithCompletionHandler:(void (^)(BOOL success, NSError *error))completionHandler {
-    // Verify that the certificate is usable
-    // Create a test app bundle
-    NSString *path = NSTemporaryDirectory();
-    [NSFileManager.defaultManager createDirectoryAtPath:path withIntermediateDirectories:YES attributes:nil error:nil];
-    NSString *tmpLibPath = [path stringByAppendingPathComponent:@"TestJITLess.dylib"];
-    [NSFileManager.defaultManager copyItemAtPath:[NSBundle.mainBundle.bundlePath stringByAppendingPathComponent:@"Frameworks/TestJITLess.dylib"] toPath:tmpLibPath error:nil];
-
-    dispatch_semaphore_t sema = dispatch_semaphore_create(0);
-    __block bool signSuccess = false;
-    __block NSError* signError = nil;
-    
-    // Sign the test app bundle
-
-    [LCUtils signFilesWithURLs:@[[NSURL fileURLWithPath:tmpLibPath]]
-                  completionHandler:^(BOOL success, NSError *_Nullable error) {
-        signSuccess = success;
-        signError = error;
-        dispatch_semaphore_signal(sema);
+    NSFileManager *manager = NSFileManager.defaultManager;
+    NSURL *source = [NSBundle.mainBundle.bundleURL URLByAppendingPathComponent:@"Frameworks/TestJITLess.dylib"];
+    NSURL *copy = [manager.temporaryDirectory URLByAppendingPathComponent:
+                   [NSUUID.UUID.UUIDString stringByAppendingPathExtension:@"dylib"]];
+    NSError *copyError = nil;
+    if (![manager copyItemAtURL:source toURL:copy error:&copyError]) {
+        dispatch_async(dispatch_get_main_queue(), ^{ completionHandler(NO, copyError); });
+        return;
+    }
+    // A fresh copy per test avoids stale results and never blocks the UI waiting for the signer.
+    [LCUtils signFilesWithURLs:@[copy] completionHandler:^(BOOL signedOK, NSError *error) {
+        dispatch_async(dispatch_get_main_queue(), ^{
+            BOOL valid = signedOK && checkCodeSignature(copy.fileSystemRepresentation);
+            [manager removeItemAtURL:copy error:nil];
+            NSError *failure = error ?: [NSError errorWithDomain:NSBundle.mainBundle.bundleIdentifier
+                code:2 userInfo:@{NSLocalizedDescriptionKey: @"lc.signer.latestCertificateInvalidErr"}];
+            completionHandler(valid, valid ? nil : failure);
+        });
     }];
-
-    dispatch_semaphore_wait(sema, DISPATCH_TIME_FOREVER);
-    
-    dispatch_async(dispatch_get_main_queue(), ^{
-        if(!signSuccess) {
-            completionHandler(NO, signError);
-        } else if (checkCodeSignature([tmpLibPath UTF8String])) {
-            completionHandler(YES, signError);
-        } else {
-            completionHandler(NO, [NSError errorWithDomain:NSBundle.mainBundle.bundleIdentifier code:2 userInfo:@{NSLocalizedDescriptionKey: @"lc.signer.latestCertificateInvalidErr"}]);
-        }
-        [NSFileManager.defaultManager removeItemAtPath:tmpLibPath error:nil];
-    });
 }
 
 + (NSURL *)archiveIPAWithBundleName:(NSString*)newBundleName includingExtraInfoDict:(NSDictionary *)extraInfoDict error:(NSError **)error {
